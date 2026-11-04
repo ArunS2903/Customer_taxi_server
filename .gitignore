@@ -1,0 +1,8 @@
+node_modules/
+.env
+.env.local
+*.log
+coverage/
+
+# Locally stored vehicle photos (STORAGE_PROVIDER=local). Never commit these.
+uploads/
