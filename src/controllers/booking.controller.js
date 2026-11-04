@@ -63,11 +63,19 @@ const quoteHire = asyncHandler(async (req, res) => {
 // --- POST /bookings ---------------------------------------------------------
 
 /**
+<<<<<<< HEAD
  * Creates a vehicle hire for the authenticated customer.
  *
  * The customer comes from the token, not the body - the client cannot book on
  * someone else's behalf. The daily rate, the day count, the total, the booking
  * code, the status and the payment status are all produced by the server.
+=======
+ * Creates a booking for the authenticated customer.
+ *
+ * The customer comes from the token, not the body - the client cannot book on
+ * someone else's behalf. The fare, distance, booking code, status and payment
+ * status are all produced by the server.
+>>>>>>> origin/main
  *
  * A repeat submission carrying the same `idempotencyKey` returns the original
  * booking with HTTP 200 instead of creating a second one; the first creation

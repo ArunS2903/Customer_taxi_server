@@ -53,6 +53,7 @@ function coverUrlOf(vehicle) {
  * only exists once a route does, and comes from POST /fares/estimate.
  *
  * The app holds no prices of its own; everything below is admin-configured.
+<<<<<<< HEAD
  *
  * Fleet additions
  * ---------------
@@ -61,6 +62,8 @@ function coverUrlOf(vehicle) {
  * unchanged, so the existing Flutter client keeps parsing it as it always did
  * and simply ignores the new ones. `gallery` is what lets the app show the
  * photographs the admin uploaded.
+=======
+>>>>>>> origin/main
  */
 const listVehicleTypes = asyncHandler(async (req, res) => {
   const vehicleTypes = await VehicleType.find({ isActive: true }).sort({ sortOrder: 1, name: 1 });
