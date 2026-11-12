@@ -53,9 +53,7 @@ const getAppConfig = asyncHandler(async (req, res) =>
     apiVersion: 'v1',
     /**
      * The methods a customer may actually choose, which is narrower than the
-     * enum: GPay and Cash on Travel, and GPay only where a collection VPA is
-     * configured. The app renders this list, so an operator who has not set up
-     * UPI never shows a button that opens a payment to nobody.
+     * enum: GPay and Cash on Travel, and GPay only when Razorpay is configured.
      */
     paymentMethods: paymentService.offeredMethods(),
     /**
@@ -90,15 +88,9 @@ const getAppConfig = asyncHandler(async (req, res) =>
       pushNotifications: Boolean(env.firebase.serviceAccountPath),
       realtimeUpdates: true,
       scheduledBookings: true,
-      /**
-       * False means the GPay flow is unavailable and the app should offer cash
-       * only. It is a UPI deep link rather than a gateway, so a payment always
-       * needs an admin to verify it - `paymentNeedsVerification` says so
-       * explicitly rather than leaving the app to assume otherwise and tell the
-       * customer they are paid up.
-       */
+      /** False means Razorpay is not configured and the app should offer cash only. */
       gpayPayments: paymentService.isGpayEnabled(),
-      paymentNeedsVerification: true,
+      paymentNeedsVerification: false,
     },
   })
 );

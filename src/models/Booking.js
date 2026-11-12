@@ -222,21 +222,20 @@ const paymentEventSchema = new mongoose.Schema(
  * The top-level `paymentMethod` and `paymentStatus` fields stay as they were -
  * every existing consumer reads them, and they remain the two scalars anyone
  * filtering or displaying a booking needs. This sub-document is the detail
- * behind them: the amount, the UPI reference the customer gave, and who
- * verified it.
+ * behind them: the amount, the payment-provider identifiers, and who verified
+ * it.
  *
- * The invariant worth stating plainly: nothing in this codebase writes
- * `Paid` except an admin action in services/payment.service.js. A customer can
- * move a payment to `Awaiting Verification` by claiming they have paid, and no
- * further.
+ * `Paid` is written only after server-side gateway verification, customer cash
+ * confirmation on a completed booking, or an admin's manual verification.
  */
 const paymentSchema = new mongoose.Schema(
   {
     amount: { type: Number, required: true, min: 0 },
     currency: { type: String, default: 'INR', uppercase: true, maxlength: 3 },
     currencySymbol: { type: String, default: '₹', maxlength: 4 },
+    gateway: { type: String, enum: ['razorpay'], default: null },
 
-    /** Where the money goes, captured when the intent was built. */
+    /** Legacy direct-UPI payee details, retained for older bookings. */
     payeeVpa: { type: String, trim: true, default: null },
     payeeName: { type: String, trim: true, default: null },
 
@@ -247,12 +246,15 @@ const paymentSchema = new mongoose.Schema(
      */
     reference: { type: String, trim: true, default: null },
 
+    /** Razorpay order created for this booking. */
+    razorpayOrderId: { type: String, trim: true, default: null },
+    razorpayPaymentId: { type: String, trim: true, default: null },
+
     /**
-     * The UTR / transaction reference the customer read off their GPay receipt.
+     * The UTR or provider transaction ID associated with this booking.
      *
-     * Unique across bookings (sparse, below): one bank transaction settles one
-     * booking, so the same UTR being offered twice means either a mistake or
-     * somebody trying to pay once for two hires.
+     * Unique across bookings (sparse, below): one transaction settles one
+     * booking, so the same reference cannot pay for two hires.
      */
     transactionId: { type: String, trim: true, uppercase: true, default: undefined },
     transactionSubmittedAt: { type: Date, default: null },

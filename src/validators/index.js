@@ -377,6 +377,12 @@ const paymentReferenceSchema = z.object({
     .transform((value) => value.toUpperCase()),
 });
 
+const razorpayPaymentVerificationSchema = z.object({
+  orderId: z.string().trim().min(1).max(64),
+  paymentId: z.string().trim().min(1).max(64),
+  signature: z.string().trim().regex(/^[a-f\d]{64}$/i),
+});
+
 const cancelBookingSchema = z.object({
   reason: z
     .string({ required_error: 'Choose a reason for cancelling.' })
@@ -436,6 +442,7 @@ module.exports = {
   createBookingSchema,
   hireQuoteSchema,
   paymentReferenceSchema,
+  razorpayPaymentVerificationSchema,
   cancelBookingSchema,
   listBookingsQuerySchema,
   listNotificationsQuerySchema,

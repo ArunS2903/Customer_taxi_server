@@ -156,16 +156,34 @@ bookingRouter.get(
   bookingController.getBooking
 );
 
-/** The UPI deep links for a GPay booking. */
+/** Legacy direct-UPI endpoints for older bookings. */
 bookingRouter.post(
   '/:bookingId/payment/intent',
   validate(schemas.bookingIdParamSchema, 'params'),
   bookingController.getPaymentIntent
 );
+bookingRouter.post(
+  '/:bookingId/payment/order',
+  bookingLimiter,
+  validate(schemas.bookingIdParamSchema, 'params'),
+  bookingController.createPaymentOrder
+);
+bookingRouter.post(
+  '/:bookingId/payment/verify',
+  bookingLimiter,
+  validate(schemas.bookingIdParamSchema, 'params'),
+  validate(schemas.razorpayPaymentVerificationSchema),
+  bookingController.verifyRazorpayPayment
+);
+bookingRouter.post(
+  '/:bookingId/payment/confirm-cash',
+  bookingLimiter,
+  validate(schemas.bookingIdParamSchema, 'params'),
+  bookingController.confirmCashPayment
+);
 
 /**
- * The customer's claim that they have paid. Moves the booking to
- * "Awaiting Verification" and no further - only an admin can mark it Paid.
+ * The customer's direct-UPI reference claim on a legacy booking.
  */
 bookingRouter.post(
   '/:bookingId/payment/reference',

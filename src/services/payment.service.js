@@ -1,36 +1,26 @@
 'use strict';
 
+const crypto = require('crypto');
 const Booking = require('../models/Booking');
 const ApiError = require('../utils/ApiError');
 const logger = require('../config/logger');
 const { env } = require('../config/env');
-const { PAYMENT_METHOD, PAYMENT_STATUS } = require('../constants/domain');
+const {
+  BOOKING_STATUS,
+  PAYMENT_METHOD,
+  PAYMENT_STATUS,
+} = require('../constants/domain');
 
 /**
- * Payment for a hire: a UPI deep link, a reference the customer copies back,
- * and an admin who confirms the money arrived.
- *
- * Why there is a human in the loop
- * --------------------------------
- * A `upi://pay` link hands the payment to the customer's own GPay app. Nothing
- * comes back: Android returns a result the payer's device composes, which
- * reports success whether or not money moved, and on iOS there is no result at
- * all. Treating that as proof of payment would mean any customer could mark
- * their own booking Paid by tapping back out of GPay.
- *
- * So the flow records a *claim* - "I paid, here is the UTR" - and parks it at
- * `Awaiting Verification`. An admin matches the UTR against the bank credit and
- * confirms. That is the only path to `Paid`, along with cash being collected,
- * and both are admin-only.
- *
- * The seam for a real gateway is the `verify` function below: a webhook that
- * has checked a provider signature would call it with `byRole: 'system'`, and
- * nothing else in the system would need to change.
+ * New online payments use Razorpay orders. A client callback is never proof:
+ * the callback signature is checked here, then the payment is fetched from
+ * Razorpay and must be captured for this booking's exact amount before Paid is
+ * written. The UPI-reference functions remain for historical bookings.
  */
 
 /** Whether this deployment can offer GPay at all. */
 function isGpayEnabled() {
-  return Boolean(env.upi.payeeVpa);
+  return Boolean(env.razorpay.keyId && env.razorpay.keySecret);
 }
 
 /** The payment methods a customer may actually choose right now. */
@@ -38,6 +28,318 @@ function offeredMethods() {
   return isGpayEnabled()
     ? [PAYMENT_METHOD.GPAY, PAYMENT_METHOD.CASH]
     : [PAYMENT_METHOD.CASH];
+}
+
+function razorpayMinorAmount(amount) {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw ApiError.conflict(
+      'This booking has no amount to pay.',
+      'PAYMENT_AMOUNT_INVALID'
+    );
+  }
+  return Math.round(amount * 100);
+}
+
+async function razorpayRequest(path, { method = 'GET', body } = {}) {
+  if (!isGpayEnabled()) {
+    throw ApiError.conflict(
+      'Online payment is not configured. Please choose Cash on Travel.',
+      'GPAY_NOT_CONFIGURED'
+    );
+  }
+
+  let response;
+  try {
+    response = await fetch(`https://api.razorpay.com/v1/${path}`, {
+      method,
+      headers: {
+        Authorization: `Basic ${Buffer.from(
+          `${env.razorpay.keyId}:${env.razorpay.keySecret}`
+        ).toString('base64')}`,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (error) {
+    logger.error(`Razorpay request failed for ${path}:`, error.message);
+    throw ApiError.internal(
+      'The payment provider is temporarily unavailable. Please try again.',
+      'PAYMENT_PROVIDER_UNAVAILABLE'
+    );
+  }
+
+  const responseText = await response.text();
+  let data;
+  try {
+    data = responseText ? JSON.parse(responseText) : {};
+  } catch (error) {
+    logger.error(`Razorpay returned invalid JSON for ${path}:`, error.message);
+    throw ApiError.internal(
+      'The payment provider returned an invalid response.',
+      'PAYMENT_PROVIDER_ERROR'
+    );
+  }
+
+  if (!response.ok) {
+    logger.error(
+      `Razorpay request failed for ${path} (${response.status}):`,
+      data.error?.code || 'unknown provider error'
+    );
+    throw ApiError.internal(
+      'The payment provider could not process this request. Please try again.',
+      'PAYMENT_PROVIDER_ERROR'
+    );
+  }
+
+  return data;
+}
+
+function assertGpayBooking(booking) {
+  if (booking.paymentMethod !== PAYMENT_METHOD.GPAY) {
+    throw ApiError.badRequest(
+      'This booking is not set to pay by GPay.',
+      'PAYMENT_METHOD_NOT_ONLINE',
+      { paymentMethod: booking.paymentMethod }
+    );
+  }
+  if (booking.paymentStatus === PAYMENT_STATUS.REFUNDED) {
+    throw ApiError.conflict('This booking has been refunded.', 'PAYMENT_REFUNDED');
+  }
+  if (booking.bookingStatus === BOOKING_STATUS.CANCELLED) {
+    throw ApiError.conflict('A cancelled booking cannot be paid.', 'BOOKING_CANCELLED');
+  }
+}
+
+/** Create or reuse the server-owned Razorpay order for a booking. */
+async function createRazorpayOrder({ booking, customer }) {
+  assertGpayBooking(booking);
+  if (booking.paymentStatus === PAYMENT_STATUS.PAID) {
+    throw ApiError.conflict('This booking is already paid.', 'PAYMENT_ALREADY_PAID');
+  }
+
+  const amount = booking.payment?.amount ?? booking.displayFare;
+  const amountInMinorUnits = razorpayMinorAmount(amount);
+  const currency = String(booking.payment?.currency || 'INR').toUpperCase();
+  if (currency !== 'INR') {
+    throw ApiError.conflict(
+      'Razorpay payments are currently available only in INR.',
+      'PAYMENT_CURRENCY_UNSUPPORTED'
+    );
+  }
+
+  if (booking.payment?.razorpayOrderId) {
+    return {
+      orderId: booking.payment.razorpayOrderId,
+      keyId: env.razorpay.keyId,
+      amount: amountInMinorUnits,
+      currency,
+    };
+  }
+
+  const order = await razorpayRequest('orders', {
+    method: 'POST',
+    body: {
+      amount: amountInMinorUnits,
+      currency,
+      receipt: String(booking.bookingCode).slice(0, 40),
+      notes: {
+        bookingId: booking._id.toString(),
+        bookingCode: booking.bookingCode,
+      },
+    },
+  });
+  if (
+    typeof order.id !== 'string' ||
+    order.amount !== amountInMinorUnits ||
+    String(order.currency).toUpperCase() !== currency
+  ) {
+    logger.error(`Razorpay returned an order that did not match booking ${booking.bookingCode}.`);
+    throw ApiError.internal(
+      'The payment provider returned an invalid order.',
+      'PAYMENT_PROVIDER_ERROR'
+    );
+  }
+
+  const updated = await Booking.findOneAndUpdate(
+    {
+      _id: booking._id,
+      customerId: customer._id,
+      paymentStatus: { $in: [PAYMENT_STATUS.PENDING, PAYMENT_STATUS.FAILED] },
+      $or: [
+        { 'payment.razorpayOrderId': null },
+        { 'payment.razorpayOrderId': { $exists: false } },
+      ],
+    },
+    {
+      $set: {
+        'payment.gateway': 'razorpay',
+        'payment.razorpayOrderId': order.id,
+      },
+    },
+    { new: true }
+  );
+
+  if (updated) {
+    return {
+      orderId: order.id,
+      keyId: env.razorpay.keyId,
+      amount: amountInMinorUnits,
+      currency,
+    };
+  }
+
+  const current = await Booking.findById(booking._id);
+  if (current) {
+    assertGpayBooking(current);
+    if (current.paymentStatus === PAYMENT_STATUS.PAID) {
+      throw ApiError.conflict('This booking is already paid.', 'PAYMENT_ALREADY_PAID');
+    }
+  }
+  if (
+    current?.customerId.toString() === customer._id.toString() &&
+    current.payment?.razorpayOrderId
+  ) {
+    return {
+      orderId: current.payment.razorpayOrderId,
+      keyId: env.razorpay.keyId,
+      amount: amountInMinorUnits,
+      currency,
+    };
+  }
+
+  throw ApiError.conflict(
+    'This payment changed while the order was being created. Refresh the booking and try again.',
+    'PAYMENT_STATE_CHANGED'
+  );
+}
+
+/**
+ * Verify a Razorpay checkout response, then independently query Razorpay for
+ * the captured payment. Only provider-confirmed captures can move to Paid.
+ */
+async function verifyRazorpayPayment({
+  booking,
+  customer,
+  orderId,
+  paymentId,
+  signature,
+}) {
+  if (booking.paymentMethod !== PAYMENT_METHOD.GPAY) {
+    throw ApiError.badRequest(
+      'This booking is not set to pay by GPay.',
+      'PAYMENT_METHOD_NOT_ONLINE',
+      { paymentMethod: booking.paymentMethod }
+    );
+  }
+  if (booking.paymentStatus === PAYMENT_STATUS.PAID) {
+    if (booking.payment?.razorpayPaymentId === paymentId) return booking;
+    throw ApiError.conflict('This booking is already paid.', 'PAYMENT_ALREADY_PAID');
+  }
+  assertGpayBooking(booking);
+
+  if (!booking.payment?.razorpayOrderId || booking.payment.razorpayOrderId !== orderId) {
+    throw ApiError.badRequest(
+      'The payment order does not belong to this booking.',
+      'PAYMENT_ORDER_MISMATCH'
+    );
+  }
+
+  const expectedSignature = crypto
+    .createHmac('sha256', env.razorpay.keySecret)
+    .update(`${orderId}|${paymentId}`)
+    .digest();
+  const receivedSignature = Buffer.from(signature, 'hex');
+  if (
+    receivedSignature.length !== expectedSignature.length ||
+    !crypto.timingSafeEqual(receivedSignature, expectedSignature)
+  ) {
+    throw ApiError.badRequest(
+      'The payment signature could not be verified.',
+      'PAYMENT_SIGNATURE_INVALID'
+    );
+  }
+
+  const providerPayment = await razorpayRequest(
+    `payments/${encodeURIComponent(paymentId)}`
+  );
+  const expectedAmount = razorpayMinorAmount(booking.payment?.amount ?? booking.displayFare);
+  const expectedCurrency = String(booking.payment?.currency || 'INR').toUpperCase();
+  if (
+    providerPayment.order_id !== orderId ||
+    providerPayment.amount !== expectedAmount ||
+    String(providerPayment.currency).toUpperCase() !== expectedCurrency
+  ) {
+    throw ApiError.conflict(
+      'The payment does not match this booking and cannot be confirmed.',
+      'PAYMENT_DETAILS_MISMATCH'
+    );
+  }
+  if (providerPayment.status !== 'captured' || providerPayment.captured !== true) {
+    throw ApiError.conflict(
+      'The payment has not been captured by the provider yet. Refresh and check again shortly.',
+      'PAYMENT_NOT_CAPTURED'
+    );
+  }
+
+  const now = new Date();
+  let updated;
+  try {
+    updated = await Booking.findOneAndUpdate(
+      {
+        _id: booking._id,
+        customerId: customer._id,
+        'payment.razorpayOrderId': orderId,
+        paymentMethod: PAYMENT_METHOD.GPAY,
+        bookingStatus: { $ne: BOOKING_STATUS.CANCELLED },
+        paymentStatus: { $in: [PAYMENT_STATUS.PENDING, PAYMENT_STATUS.FAILED] },
+      },
+      {
+        $set: {
+          paymentStatus: PAYMENT_STATUS.PAID,
+          'payment.razorpayPaymentId': paymentId,
+          'payment.transactionId': paymentId,
+          'payment.verifiedAt': now,
+          'payment.verifiedByAdminId': null,
+          'payment.verifiedByAdminName': 'Razorpay',
+          'payment.rejectionReason': null,
+        },
+        $push: {
+          'payment.history': {
+            status: PAYMENT_STATUS.PAID,
+            at: now,
+            byRole: 'system',
+            byName: 'Razorpay',
+            note: `Captured payment ${paymentId} verified by the provider.`,
+          },
+        },
+      },
+      { new: true }
+    );
+  } catch (error) {
+    if (error.code === 11000) {
+      throw ApiError.conflict(
+        'This provider transaction is already recorded against another booking.',
+        'TRANSACTION_ALREADY_USED'
+      );
+    }
+    throw error;
+  }
+
+  if (!updated) {
+    const current = await Booking.findById(booking._id);
+    if (current?.paymentStatus === PAYMENT_STATUS.PAID &&
+        current.payment?.razorpayPaymentId === paymentId) {
+      return current;
+    }
+    throw ApiError.conflict(
+      'This payment changed while it was being verified. Refresh the booking.',
+      'PAYMENT_STATE_CHANGED'
+    );
+  }
+
+  logger.info(`Razorpay captured payment ${paymentId} verified for ${updated.bookingCode}.`);
+  return updated;
 }
 
 /**
@@ -65,7 +367,13 @@ function referenceFor(booking) {
  * and the note is kept short - several apps silently truncate it.
  */
 function buildIntent(booking) {
-  if (!isGpayEnabled()) {
+  if (booking.payment?.gateway === 'razorpay') {
+    throw ApiError.badRequest(
+      'This booking uses Razorpay checkout, not a direct UPI intent.',
+      'PAYMENT_GATEWAY_MISMATCH'
+    );
+  }
+  if (!env.upi.payeeVpa) {
     throw ApiError.conflict(
       'Online payment is not configured. Please choose Cash on Travel.',
       'GPAY_NOT_CONFIGURED'
@@ -113,17 +421,17 @@ function buildIntent(booking) {
 /**
  * The payment sub-document for a brand-new booking.
  *
- * Always starts at Pending, whichever method was chosen. A GPay booking is not
- * "awaiting verification" until the customer actually claims to have paid, and
- * a cash booking stays Pending until the driver collects.
+ * Always starts at Pending, whichever method was chosen. GPay is verified
+ * through Razorpay after checkout, and cash stays Pending until confirmed.
  */
 function initialPayment({ amount, currency, currencySymbol, method, bookingCode }) {
-  const payeeKnown = method === PAYMENT_METHOD.GPAY && isGpayEnabled();
+  const payeeKnown = method === PAYMENT_METHOD.GPAY && Boolean(env.upi.payeeVpa);
 
   return {
     amount,
     currency,
     currencySymbol,
+    gateway: method === PAYMENT_METHOD.GPAY && isGpayEnabled() ? 'razorpay' : null,
     payeeVpa: payeeKnown ? env.upi.payeeVpa : null,
     payeeName: payeeKnown ? env.upi.payeeName || env.upi.payeeVpa : null,
     reference: String(bookingCode || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase() || null,
@@ -171,6 +479,13 @@ async function submitReference({ booking, customer, transactionId }) {
     throw ApiError.conflict(
       'This booking has been refunded.',
       'PAYMENT_REFUNDED'
+    );
+  }
+
+  if (booking.payment?.gateway === 'razorpay') {
+    throw ApiError.badRequest(
+      'Razorpay payments must be verified by the payment provider.',
+      'PAYMENT_GATEWAY_VERIFICATION_REQUIRED'
     );
   }
 
@@ -262,15 +577,21 @@ async function submitReference({ booking, customer, transactionId }) {
 }
 
 /**
- * Confirms the money arrived. The only route to `Paid` for an online payment.
+ * Manually confirms a legacy direct-UPI payment after checking the bank credit.
  *
- * `admin` is required for the audit trail: a Paid booking must always be able
- * to say who decided that. A gateway webhook integrated later would pass a
- * system actor here instead, which is the one place that would need to change.
+ * `admin` is required for the audit trail on this legacy manual-verification
+ * path. New Razorpay payments use verifyRazorpayPayment instead.
  */
 async function verify({ booking, admin, note }) {
   if (booking.paymentStatus === PAYMENT_STATUS.PAID) {
     throw ApiError.conflict('This payment is already verified.', 'PAYMENT_ALREADY_PAID');
+  }
+
+  if (booking.payment?.gateway === 'razorpay') {
+    throw ApiError.badRequest(
+      'Razorpay payments must be verified by the payment provider.',
+      'PAYMENT_GATEWAY_VERIFICATION_REQUIRED'
+    );
   }
 
   if (booking.paymentMethod === PAYMENT_METHOD.GPAY && !booking.payment?.transactionId) {
@@ -380,10 +701,16 @@ async function reject({ booking, admin, reason }) {
   return updated;
 }
 
-/** Records cash taken on arrival. The other route to `Paid`, also admin-only. */
+/** Records cash taken on arrival from the admin panel. */
 async function markCashCollected({ booking, admin, note }) {
   if (booking.paymentStatus === PAYMENT_STATUS.PAID) {
     throw ApiError.conflict('This booking is already paid.', 'PAYMENT_ALREADY_PAID');
+  }
+  if (booking.paymentMethod !== PAYMENT_METHOD.CASH) {
+    throw ApiError.badRequest(
+      'Cash can be collected only for a cash-on-travel booking.',
+      'PAYMENT_METHOD_NOT_CASH'
+    );
   }
 
   const now = new Date();
@@ -421,9 +748,72 @@ async function markCashCollected({ booking, admin, note }) {
   return updated;
 }
 
+/** Customer confirmation is allowed only for completed cash bookings. */
+async function confirmCashPaid({ booking, customer }) {
+  if (booking.paymentMethod !== PAYMENT_METHOD.CASH) {
+    throw ApiError.badRequest(
+      'This booking is not set to pay by cash on travel.',
+      'PAYMENT_METHOD_NOT_CASH'
+    );
+  }
+  if (booking.bookingStatus !== BOOKING_STATUS.COMPLETED) {
+    throw ApiError.conflict(
+      'Cash payment can be confirmed after the travel is completed.',
+      'TRAVEL_NOT_COMPLETED'
+    );
+  }
+  if (booking.paymentStatus === PAYMENT_STATUS.PAID) {
+    throw ApiError.conflict('This booking is already paid.', 'PAYMENT_ALREADY_PAID');
+  }
+
+  const now = new Date();
+  const updated = await Booking.findOneAndUpdate(
+    {
+      _id: booking._id,
+      customerId: customer._id,
+      bookingStatus: BOOKING_STATUS.COMPLETED,
+      paymentMethod: PAYMENT_METHOD.CASH,
+      paymentStatus: { $in: [PAYMENT_STATUS.PENDING, PAYMENT_STATUS.FAILED] },
+    },
+    {
+      $set: {
+        paymentStatus: PAYMENT_STATUS.PAID,
+        'payment.collectedAt': now,
+        'payment.verifiedAt': now,
+        'payment.verifiedByAdminId': null,
+        'payment.verifiedByAdminName': null,
+      },
+      $push: {
+        'payment.history': {
+          status: PAYMENT_STATUS.PAID,
+          at: now,
+          byRole: 'customer',
+          byId: customer._id.toString(),
+          byName: customer.fullName || null,
+          note: 'Customer confirmed cash paid after travel completion.',
+        },
+      },
+    },
+    { new: true }
+  );
+
+  if (!updated) {
+    throw ApiError.conflict(
+      'This payment changed while it was being confirmed. Refresh the booking.',
+      'PAYMENT_STATE_CHANGED'
+    );
+  }
+
+  logger.info(`Cash payment for ${updated.bookingCode} confirmed by its customer.`);
+  return updated;
+}
+
 module.exports = {
   isGpayEnabled,
   offeredMethods,
+  razorpayMinorAmount,
+  createRazorpayOrder,
+  verifyRazorpayPayment,
   referenceFor,
   buildIntent,
   initialPayment,
@@ -431,4 +821,5 @@ module.exports = {
   verify,
   reject,
   markCashCollected,
+  confirmCashPaid,
 };

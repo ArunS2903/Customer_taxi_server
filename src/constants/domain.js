@@ -123,10 +123,9 @@ const PAYMENT_STATUS = {
    * The customer says they have paid and has given a reference, but nobody has
    * checked it against the bank yet.
    *
-   * This state exists because a UPI deep link cannot tell us anything
-   * trustworthy: the app that returns from GPay reports success whether money
-   * moved or not. So the claim is recorded here and stays here until an admin
-   * confirms the credit. Only then does it become Paid.
+   * Used for legacy direct-UPI claims, where there is no provider response the
+   * backend can verify. New GPay payments use Razorpay and do not enter this
+   * state.
    */
   AWAITING_VERIFICATION: 'Awaiting Verification',
   PAID: 'Paid',

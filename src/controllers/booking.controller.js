@@ -63,19 +63,11 @@ const quoteHire = asyncHandler(async (req, res) => {
 // --- POST /bookings ---------------------------------------------------------
 
 /**
-<<<<<<< HEAD
  * Creates a vehicle hire for the authenticated customer.
  *
  * The customer comes from the token, not the body - the client cannot book on
  * someone else's behalf. The daily rate, the day count, the total, the booking
  * code, the status and the payment status are all produced by the server.
-=======
- * Creates a booking for the authenticated customer.
- *
- * The customer comes from the token, not the body - the client cannot book on
- * someone else's behalf. The fare, distance, booking code, status and payment
- * status are all produced by the server.
->>>>>>> origin/main
  *
  * A repeat submission carrying the same `idempotencyKey` returns the original
  * booking with HTTP 200 instead of creating a second one; the first creation
@@ -93,16 +85,6 @@ const createBooking = asyncHandler(async (req, res) => {
     booking: booking.toPublicJSON(),
     bookingReference: booking.bookingCode,
     deduplicated,
-    /**
-     * The UPI links, handed back with the booking so a GPay customer can be
-     * taken straight to payment without a second round trip. Null for cash, and
-     * null if the booking came back deduplicated - a retry has already had
-     * them.
-     */
-    payment:
-      !deduplicated && booking.paymentMethod === PAYMENT_METHOD.GPAY && paymentService.isGpayEnabled()
-        ? paymentService.buildIntent(booking)
-        : null,
   };
 
   if (deduplicated) {
@@ -112,10 +94,10 @@ const createBooking = asyncHandler(async (req, res) => {
   return created(res, body, `Booking ${booking.bookingCode} confirmed.`);
 });
 
-// --- POST /bookings/:bookingId/payment/intent -------------------------------
+// --- POST /bookings/:bookingId/payment/intent (legacy) ----------------------
 
 /**
- * The UPI deep links for a booking, rebuilt on demand.
+ * The old UPI deep links for a previously created booking, rebuilt on demand.
  *
  * Separate from creation because a customer may close the app mid-payment and
  * come back to it, and because the links carry nothing stateful - they are
@@ -164,10 +146,8 @@ const getPaymentIntent = asyncHandler(async (req, res) => {
  * Records the customer's claim that they have paid, with the reference from
  * their GPay receipt.
  *
- * This is as far as a customer can move a payment. It becomes
- * `Awaiting Verification`, and only an admin checking the bank credit can make
- * it `Paid` - see services/payment.service.js for why the app's own word is not
- * enough.
+ * This legacy flow is for bookings that used a direct UPI transfer. New GPay
+ * bookings are verified through Razorpay's payment API instead.
  */
 const submitPaymentReference = asyncHandler(async (req, res) => {
   const booking = await bookingService.getOwnedBooking(req.params.bookingId, req.customer._id);
@@ -193,6 +173,51 @@ const submitPaymentReference = asyncHandler(async (req, res) => {
     { booking: updated.toPublicJSON() },
     'Thanks. We are checking your payment and will confirm shortly.'
   );
+});
+
+// --- POST /bookings/:bookingId/payment/order --------------------------------
+
+const createPaymentOrder = asyncHandler(async (req, res) => {
+  const booking = await bookingService.getOwnedBooking(req.params.bookingId, req.customer._id);
+  const payment = await paymentService.createRazorpayOrder({
+    booking,
+    customer: req.customer,
+  });
+
+  return ok(res, { payment }, 'Payment order ready.');
+});
+
+// --- POST /bookings/:bookingId/payment/verify ------------------------------
+
+const verifyRazorpayPayment = asyncHandler(async (req, res) => {
+  const booking = await bookingService.getOwnedBooking(req.params.bookingId, req.customer._id);
+  const updated = await paymentService.verifyRazorpayPayment({
+    booking,
+    customer: req.customer,
+    orderId: req.body.orderId,
+    paymentId: req.body.paymentId,
+    signature: req.body.signature,
+  });
+
+  socket.emitBookingUpdate(updated, 'booking:updated');
+  return ok(
+    res,
+    { booking: updated.toPublicJSON() },
+    'Payment verified and marked paid.'
+  );
+});
+
+// --- POST /bookings/:bookingId/payment/confirm-cash -------------------------
+
+const confirmCashPayment = asyncHandler(async (req, res) => {
+  const booking = await bookingService.getOwnedBooking(req.params.bookingId, req.customer._id);
+  const updated = await paymentService.confirmCashPaid({
+    booking,
+    customer: req.customer,
+  });
+
+  socket.emitBookingUpdate(updated, 'booking:updated');
+  return ok(res, { booking: updated.toPublicJSON() }, 'Cash payment confirmed.');
 });
 
 // --- GET /bookings ----------------------------------------------------------
@@ -341,6 +366,9 @@ module.exports = {
   createBooking,
   getPaymentIntent,
   submitPaymentReference,
+  createPaymentOrder,
+  verifyRazorpayPayment,
+  confirmCashPayment,
   listBookings,
   getBooking,
   cancelBooking,

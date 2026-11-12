@@ -515,7 +515,8 @@ const releaseDriver = asyncHandler(async (req, res) => {
 // --- POST /admin/bookings/:bookingId/payment/verify -------------------------
 
 /**
- * Confirms an online payment arrived. One of the only two routes to `Paid`.
+ * Manually confirms a legacy direct-UPI payment. Razorpay payments must use
+ * the customer payment flow, which checks the provider directly.
  *
  * The admin is expected to have matched the customer's reference against the
  * bank credit before calling this; nothing here can check that for them, which

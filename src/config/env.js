@@ -79,16 +79,17 @@ const env = {
     lateCancelFee: float(process.env.BOOKING_LATE_CANCEL_FEE, 30),
   },
 
+  razorpay: {
+    keyId: (process.env.RAZORPAY_KEY_ID || '').trim(),
+    keySecret: (process.env.RAZORPAY_KEY_SECRET || '').trim(),
+  },
+
   /**
-   * UPI collection details for the GPay option.
+   * Legacy UPI collection details, retained only for old bookings and their
+   * manual payment-reference flow. New GPay bookings use Razorpay.
    *
-   * This is a *deep link*, not a payment gateway: the server builds a
-   * `upi://pay` URL addressed to this VPA and the customer's GPay app pays it.
-   * There is no callback, so nothing here can mark a booking Paid - that takes
-   * an admin confirming the credit (see services/payment.service.js).
-   *
-   * With no VPA set, the GPay option is withheld from /public/app-config
-   * rather than offered as a button that opens a payment to nobody.
+   * This cannot verify successful settlement, so it must not be used to offer
+   * GPay for new bookings.
    */
   upi: {
     payeeVpa: (process.env.UPI_PAYEE_VPA || '').trim(),
@@ -239,13 +240,9 @@ function configWarnings() {
       'ADMIN_ALLOWED_EMAILS is empty - admin sign-up is closed. Add the addresses that may register, or bootstrap with "npm run seed:admin".'
     );
   }
-  if (!env.upi.payeeVpa) {
+  if (!env.razorpay.keyId || !env.razorpay.keySecret) {
     warnings.push(
-      'UPI_PAYEE_VPA is empty - the GPay payment option is hidden and customers can only choose Cash on Travel.'
-    );
-  } else if (!env.upi.payeeName) {
-    warnings.push(
-      'UPI_PAYEE_NAME is empty - GPay will show the raw VPA as the payee, which looks untrustworthy to a customer.'
+      'RAZORPAY_KEY_ID or RAZORPAY_KEY_SECRET is empty - the GPay payment option is hidden and customers can only choose Cash on Travel.'
     );
   }
   if (env.storage.provider === 'local') {

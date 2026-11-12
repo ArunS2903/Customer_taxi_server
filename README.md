@@ -28,6 +28,8 @@ misconfiguration fails at boot rather than turning every request into a 500. It
 refuses to start if `MONGODB_URI` or either JWT secret is missing, if the two
 secrets are identical, or — in production only — if `SMS_PROVIDER=mock` or
 `GOOGLE_MAPS_SERVER_KEY` is empty.
+- Configure Razorpay live keys in the backend environment to enable GPay in
+production; test keys should be used in development.
 
 At boot it prints a `CONFIG:` warning per integration running on a mock, so what
 is live is visible at a glance:
@@ -63,7 +65,7 @@ src/
 | `geo.service` | Measures routes via the Google Routes API, with a haversine fallback. Validates coordinates. |
 | `booking.service` | Creation (idempotent, and claims the vehicle before writing), the cancellation compare-and-set, admin status transitions, fee policy, listing. |
 | `hire.service` | What a period costs, whether a car is free for it, the day-hold lock, and keeping `Vehicle.availabilityStatus` honest. Money and locking live together because they are two halves of one answer. |
-| `payment.service` | The UPI intent, the customer's payment claim, and admin verification. The only place that writes `Paid`. |
+| `payment.service` | Razorpay order creation and server-side captured-payment verification, cash confirmation, and legacy admin verification. |
 | `adminNotification.service` | Notices for the panel. Best-effort, never throws into the caller. |
 | `token.service` | JWT signing, refresh-token rotation and reuse detection. |
 | `otp.service` | Issue, verify, and exchange for a one-use verification token. Owns the rate policy. |
@@ -82,6 +84,16 @@ strip unknown keys, so extra fields in a request body cannot reach a document.
 `customerId` comes from the token. Distance is measured server-side. The fare is
 recomputed from the admin's `FareRule` at creation time, ignoring whatever the
 client was shown. `bookingStatus` and `paymentStatus` always start at `Pending`.
+
+**Online payment is verified by the backend.** GPay is offered only when
+`RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` are set in `backend/.env`. The app
+receives only the public key ID. The backend checks the checkout signature,
+fetches the payment directly from Razorpay, and marks it Paid only when the
+provider confirms a captured payment for the exact booking amount. Never put
+the key secret in the Flutter app or a client build configuration.
+
+Cash bookings can be marked Paid by the authenticated customer only after the
+booking status is Completed; that confirmation is recorded in payment history.
 
 **Secrets are never stored recoverably.** Passwords are bcrypt with cost 12.
 OTP codes and refresh tokens are stored only as SHA-256 digests, so a database
