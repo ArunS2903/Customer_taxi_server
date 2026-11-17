@@ -28,6 +28,19 @@ function bool(value, fallback) {
 
 const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
+
+  /**
+   * Branding, in one place so the API, the OTP emails and the SMS messages all
+   * say the same name. The app and the admin panel read `appName` from
+   * GET /public/app-config rather than hardcoding it.
+   */
+  brand: {
+    appName: process.env.APP_NAME || 'PP Travels & Cab',
+    // The From display name on every outbound email.
+    emailSenderName: process.env.EMAIL_SENDER_NAME || 'PP Travels Service',
+    supportUrl: process.env.BRAND_SUPPORT_URL || '',
+  },
+
   port: int(process.env.PORT, 5000),
   apiPrefix: process.env.API_PREFIX || '/api/v1',
   mongoUri: process.env.MONGODB_URI || '',
@@ -67,6 +80,18 @@ const env = {
   },
 
   otp: {
+    /**
+     * Where a code goes when the customer identified themselves by mobile
+     * number.
+     *
+     * `email` is the deployment policy here: the customer types their mobile
+     * number, and the code is emailed to the address registered against it.
+     * That removes the SMS gateway from the sign-in path entirely, which is
+     * why this exists - an OTP that cannot be delivered is an account that
+     * cannot be entered. `sms` restores the original behaviour, and `auto`
+     * tries email first and falls back to SMS when the account has no address.
+     */
+    phoneDeliveryChannel: (process.env.OTP_PHONE_DELIVERY || 'email').toLowerCase(),
     length: int(process.env.OTP_LENGTH, 6),
     ttlSeconds: int(process.env.OTP_TTL_SECONDS, 300),
     maxAttempts: int(process.env.OTP_MAX_ATTEMPTS, 5),
@@ -85,11 +110,25 @@ const env = {
   },
 
   /**
-   * Legacy UPI collection details, retained only for old bookings and their
-   * manual payment-reference flow. New GPay bookings use Razorpay.
+   * Direct UPI collection.
    *
-   * This cannot verify successful settlement, so it must not be used to offer
-   * GPay for new bookings.
+   * `payeeVpa` is the operator's own UPI ID. A customer pays the full booking
+   * amount into it from any UPI app through the intent built in
+   * services/payment.service.js.
+   *
+   * What this can and cannot do, stated plainly because the distinction
+   * decides when `payment.isTruePayment` may be set:
+   *
+   *   - It CAN collect money, for the exact amount, in one transaction.
+   *   - It CANNOT, on its own, tell this server whether that transaction
+   *     actually settled. A personal or sole-proprietor VPA has no API to
+   *     query; only a payment aggregator (Razorpay here) exposes one.
+   *
+   * So a direct-UPI payment is settled in one of two ways, and never any
+   * other: Razorpay confirms the capture (automatic, `verifiedByGateway`), or
+   * an administrator checks the bank credit against the customer's UTR and
+   * confirms it. Both routes set `isTruePayment`; a customer's own claim never
+   * does. See `verifyRazorpayPayment` and `verify` in payment.service.js.
    */
   upi: {
     payeeVpa: (process.env.UPI_PAYEE_VPA || '').trim(),
@@ -97,6 +136,23 @@ const env = {
     // Optional ISO 18245 merchant category code, if the payee is registered.
     merchantCode: (process.env.UPI_MERCHANT_CODE || '').trim(),
     currency: (process.env.UPI_CURRENCY || 'INR').trim().toUpperCase(),
+    /**
+     * What counts as a plausible UPI transaction reference.
+     *
+     * NPCI issues a twelve-digit UTR, and that is what the app prompts for -
+     * but the string a customer actually reads off their receipt is not
+     * reliably that. Several bank apps print their own reference instead, with
+     * letters in it, and PSP receipts vary again. Rejecting those would mean a
+     * customer who has genuinely paid cannot record it, and the only route
+     * left is a phone call.
+     *
+     * So the default is loose: alphanumeric, long enough not to be a typo.
+     * It is a sanity check, not an authentication - nothing is marked paid on
+     * the strength of this string, an administrator still matches it against
+     * the bank credit. A deployment that knows its customers only ever see
+     * 12-digit UTRs can tighten it to `^[0-9]{12}$`.
+     */
+    referencePattern: process.env.UPI_REFERENCE_PATTERN || '^[A-Za-z0-9]{6,30}$',
   },
 
   admin: {
@@ -209,7 +265,9 @@ function assertRequiredConfig() {
       throw new Error('GOOGLE_MAPS_SERVER_KEY is required in production - fares must not rely on the straight-line estimator.');
     }
     if (env.email.provider === 'mock') {
-      throw new Error('EMAIL_PROVIDER=mock is not allowed in production - admin sign-up OTPs would never be delivered.');
+      throw new Error(
+        'EMAIL_PROVIDER=mock is not allowed in production - admin sign-up OTPs and customer sign-in codes would never be delivered.'
+      );
     }
     if (!env.corsOrigins.length) {
       throw new Error('CORS_ORIGINS must list the admin web origin in production - an open CORS policy exposes the admin API to any site.');
@@ -241,8 +299,26 @@ function configWarnings() {
     );
   }
   if (!env.razorpay.keyId || !env.razorpay.keySecret) {
+    if (env.upi.payeeVpa) {
+      warnings.push(
+        `RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET are empty - online payments collect to ${env.upi.payeeVpa} by direct UPI intent. ` +
+          'Money arrives, but nothing can confirm settlement automatically: every payment waits for an administrator to check the ' +
+          'bank credit against the UTR before it counts as paid. Add Razorpay keys for automatic verification.'
+      );
+    } else {
+      warnings.push(
+        'RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET and UPI_PAYEE_VPA are all empty - the online payment option is hidden and customers can only choose Cash on Pay.'
+      );
+    }
+  }
+  if (!['email', 'sms', 'auto'].includes(env.otp.phoneDeliveryChannel)) {
     warnings.push(
-      'RAZORPAY_KEY_ID or RAZORPAY_KEY_SECRET is empty - the GPay payment option is hidden and customers can only choose Cash on Travel.'
+      `OTP_PHONE_DELIVERY="${env.otp.phoneDeliveryChannel}" is not one of email, sms or auto - falling back to email.`
+    );
+  }
+  if (env.otp.phoneDeliveryChannel !== 'sms' && env.email.provider === 'mock') {
+    warnings.push(
+      'OTP_PHONE_DELIVERY routes sign-in codes to email, but EMAIL_PROVIDER=mock - codes are only logged. Set EMAIL_PROVIDER=smtp.'
     );
   }
   if (env.storage.provider === 'local') {

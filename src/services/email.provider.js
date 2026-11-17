@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const net = require('net');
 const tls = require('tls');
 const { env } = require('../config/env');
@@ -7,16 +8,67 @@ const logger = require('../config/logger');
 
 /**
  * Email delivery. Same shape as the SMS provider: a console mock for
- * development and a real transport for deployment.
+ * development and a real SMTP transport for deployment.
  *
- * The SMTP path speaks just enough of the protocol to send one plain-text
- * message, which avoids adding nodemailer for a single call. If you need
- * attachments, HTML alternatives or DKIM, replace `sendViaSmtp` with nodemailer
- * and keep the exported `sendEmail` signature.
+ * The SMTP path speaks just enough of the protocol to send one message, which
+ * avoids adding nodemailer for a handful of calls. It does the four things
+ * that actually matter for deliverability from Gmail:
+ *
+ *   - AUTH PLAIN over STARTTLS (587) or implicit TLS (465)
+ *   - a `From` carrying the brand display name, so the customer's inbox shows
+ *     "PP Travels Service" rather than a bare address
+ *   - multipart/alternative, so a branded HTML message degrades to plain text
+ *   - base64 transfer encoding, which sidesteps line-length limits and
+ *     dot-stuffing rather than patching around them
+ *
+ * Gmail note: the envelope sender must be the authenticated account (or one of
+ * its verified aliases). If EMAIL_FROM names a different address Gmail rewrites
+ * it silently, so this module uses SMTP_USER as the address and keeps only the
+ * display name. See `resolveFrom`.
  */
+
+/** Splits `Name <addr@host>` into its parts; either half may be missing. */
+function parseAddress(value) {
+  const raw = String(value || '').trim();
+  const angled = /^(.*?)\s*<([^>]+)>\s*$/.exec(raw);
+  if (angled) {
+    return {
+      name: angled[1].replace(/^"|"$/g, '').trim(),
+      address: angled[2].trim(),
+    };
+  }
+  return raw.includes('@') ? { name: '', address: raw } : { name: raw, address: '' };
+}
+
+/** RFC 2047 encodes a display name only when it is not plain ASCII. */
+function encodeDisplayName(name) {
+  if (!name) return '';
+  if (/^[ -~]*$/.test(name)) return `"${name.replace(/"/g, '\\"')}"`;
+  return `=?utf-8?B?${Buffer.from(name, 'utf8').toString('base64')}?=`;
+}
+
+/**
+ * The `From` this deployment can actually send as.
+ *
+ * The display name comes from EMAIL_SENDER_NAME (or the name half of
+ * EMAIL_FROM); the address is the authenticated SMTP account, because that is
+ * the only address the provider will accept. Falling back to EMAIL_FROM's
+ * address when there is no SMTP user keeps the mock path readable.
+ */
+function resolveFrom() {
+  const configured = parseAddress(env.email.from);
+  const name = env.brand.emailSenderName || configured.name || env.brand.appName;
+  const address = env.email.smtpUser || configured.address || 'no-reply@example.com';
+  return { name, address, header: `${encodeDisplayName(name)} <${address}>` };
+}
+
+function base64Body(text) {
+  return Buffer.from(text, 'utf8').toString('base64').replace(/(.{76})/g, '$1\r\n');
+}
 
 async function sendViaMock({ to, subject, text }) {
   logger.warn('--------------------------------------------------------');
+  logger.warn(`[MOCK EMAIL] from: ${resolveFrom().header}`);
   logger.warn(`[MOCK EMAIL] to: ${to}`);
   logger.warn(`[MOCK EMAIL] subject: ${subject}`);
   logger.warn(`[MOCK EMAIL] ${text}`);
@@ -64,16 +116,25 @@ async function command(socket, line, expectedCodes) {
   if (line !== null) socket.write(`${line}\r\n`);
   const reply = await readReply(socket);
   if (expectedCodes && !expectedCodes.includes(reply.code)) {
-    throw new Error(`SMTP command failed (${line || 'greeting'}): ${reply.text}`);
+    /**
+     * The reply text can echo credentials back on an AUTH failure and always
+     * names the recipient on a RCPT failure, so the command sent is reported
+     * by its verb only and the server's own text is kept to one line.
+     */
+    const verb = line ? String(line).split(' ')[0] : 'greeting';
+    const firstLine = String(reply.text).split(/\r?\n/)[0];
+    throw new Error(`SMTP ${verb} failed: ${firstLine}`);
   }
   return reply;
 }
 
-async function sendViaSmtp({ to, subject, text }) {
-  const { smtpHost, smtpPort, smtpUser, smtpPassword, from } = env.email;
+async function sendViaSmtp({ to, subject, text, html }) {
+  const { smtpHost, smtpPort, smtpUser, smtpPassword } = env.email;
   if (!smtpHost || !smtpUser || !smtpPassword) {
     throw new Error('EMAIL_PROVIDER=smtp but SMTP_HOST / SMTP_USER / SMTP_PASSWORD are not all set.');
   }
+
+  const from = resolveFrom();
 
   // Port 465 is implicit TLS; 587 and 25 start plain and upgrade via STARTTLS.
   const implicitTls = smtpPort === 465;
@@ -81,8 +142,11 @@ async function sendViaSmtp({ to, subject, text }) {
     ? tls.connect({ host: smtpHost, port: smtpPort, servername: smtpHost })
     : net.connect({ host: smtpHost, port: smtpPort });
 
-  socket.setTimeout(15000);
-  socket.on('timeout', () => socket.destroy(new Error('SMTP connection timed out.')));
+  const guardTimeout = (s) => {
+    s.setTimeout(20000);
+    s.on('timeout', () => s.destroy(new Error('SMTP connection timed out.')));
+  };
+  guardTimeout(socket);
 
   await new Promise((resolve, reject) => {
     socket.once(implicitTls ? 'secureConnect' : 'connect', resolve);
@@ -91,38 +155,61 @@ async function sendViaSmtp({ to, subject, text }) {
 
   try {
     await command(socket, null, [220]);
-    await command(socket, `EHLO ${smtpHost}`, [250]);
+    // EHLO names the client, not the server it is calling.
+    await command(socket, 'EHLO localhost', [250]);
 
     if (!implicitTls) {
       await command(socket, 'STARTTLS', [220]);
       socket = tls.connect({ socket, servername: smtpHost });
+      guardTimeout(socket);
       await new Promise((resolve, reject) => {
         socket.once('secureConnect', resolve);
         socket.once('error', reject);
       });
-      await command(socket, `EHLO ${smtpHost}`, [250]);
+      await command(socket, 'EHLO localhost', [250]);
     }
 
     const credentials = Buffer.from(`\0${smtpUser}\0${smtpPassword}`).toString('base64');
     await command(socket, `AUTH PLAIN ${credentials}`, [235]);
 
-    // Envelope sender must be the bare address, not the display-name form.
-    const fromAddress = /<([^>]+)>/.exec(from)?.[1] || from;
-    await command(socket, `MAIL FROM:<${fromAddress}>`, [250]);
+    await command(socket, `MAIL FROM:<${from.address}>`, [250]);
     await command(socket, `RCPT TO:<${to}>`, [250, 251]);
     await command(socket, 'DATA', [354]);
 
+    const boundary = `pp_${crypto.randomBytes(12).toString('hex')}`;
+    const messageId = `<${crypto.randomUUID()}@${from.address.split('@')[1] || 'localhost'}>`;
+
     const headers = [
-      `From: ${from}`,
+      `From: ${from.header}`,
       `To: ${to}`,
       `Subject: ${subject}`,
-      'MIME-Version: 1.0',
-      'Content-Type: text/plain; charset=utf-8',
+      `Message-ID: ${messageId}`,
       `Date: ${new Date().toUTCString()}`,
+      'MIME-Version: 1.0',
+      html
+        ? `Content-Type: multipart/alternative; boundary="${boundary}"`
+        : 'Content-Type: text/plain; charset=utf-8',
+      ...(html ? [] : ['Content-Transfer-Encoding: base64']),
     ].join('\r\n');
-    // Dot-stuffing: a line that is just "." would otherwise end the message.
-    const safeBody = text.replace(/\r?\n\./g, '\r\n..');
-    await command(socket, `${headers}\r\n\r\n${safeBody}\r\n.`, [250]);
+
+    const body = html
+      ? [
+          `--${boundary}`,
+          'Content-Type: text/plain; charset=utf-8',
+          'Content-Transfer-Encoding: base64',
+          '',
+          base64Body(text),
+          `--${boundary}`,
+          'Content-Type: text/html; charset=utf-8',
+          'Content-Transfer-Encoding: base64',
+          '',
+          base64Body(html),
+          `--${boundary}--`,
+        ].join('\r\n')
+      : base64Body(text);
+
+    // Base64 never produces a bare "." line, so no dot-stuffing is needed.
+    await command(socket, `${headers}\r\n\r\n${body}\r\n.`, [250]);
 
     await command(socket, 'QUIT', [221]).catch(() => {});
     return { mocked: false };
@@ -132,10 +219,14 @@ async function sendViaSmtp({ to, subject, text }) {
   }
 }
 
-async function sendEmail({ to, subject, text }) {
+/**
+ * Sends one message. `html` is optional; when present the message goes out as
+ * multipart/alternative and `text` is the fallback an inbox without HTML sees.
+ */
+async function sendEmail({ to, subject, text, html }) {
   switch (env.email.provider) {
     case 'smtp':
-      return sendViaSmtp({ to, subject, text });
+      return sendViaSmtp({ to, subject, text, html });
     case 'mock':
       return sendViaMock({ to, subject, text });
     default:
@@ -145,4 +236,4 @@ async function sendEmail({ to, subject, text }) {
 
 const isMocked = () => env.email.provider === 'mock';
 
-module.exports = { sendEmail, isMocked };
+module.exports = { sendEmail, isMocked, resolveFrom, parseAddress };

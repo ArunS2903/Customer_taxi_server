@@ -26,7 +26,7 @@ const blankToUndefined = (schema) =>
   z.preprocess((value) => (value === '' || value === null ? undefined : value), schema);
 
 const optionalDate = blankToUndefined(
-  z.coerce.date({ invalid_type_error: 'Not a valid date.' }).optional()
+  z.coerce.date({ error: 'Not a valid date.' }).optional()
 );
 
 const listBookingsQuerySchema = z
@@ -96,9 +96,7 @@ const bookingIdParamSchema = z.object({
 
 const updateStatusSchema = z.object({
   status: z.enum(BOOKING_STATUS_VALUES, {
-    errorMap: () => ({
-      message: `Status must be one of: ${BOOKING_STATUS_VALUES.join(', ')}.`,
-    }),
+    error: () => `Status must be one of: ${BOOKING_STATUS_VALUES.join(', ')}.`,
   }),
   // Written into the status history, so the trail explains itself later.
   note: z.string().trim().max(300).optional(),
@@ -117,7 +115,7 @@ const verifyPaymentSchema = z.object({
 
 const rejectPaymentSchema = z.object({
   reason: z
-    .string({ required_error: 'Say why the payment could not be verified.' })
+    .string({ error: 'Say why the payment could not be verified.' })
     .trim()
     .min(3, 'Say why the payment could not be verified.')
     .max(300),

@@ -43,6 +43,11 @@ const summary = asyncHandler(async (req, res) => {
   const monthStart = new Date(todayStart);
   monthStart.setDate(1);
 
+  // Rolling windows for the activity figures, as distinct from `monthStart`
+  // above, which is the calendar month the revenue card reports on.
+  const weekStart = new Date(todayStart.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const monthWindowStart = new Date(todayStart.getTime() - 30 * 24 * 60 * 60 * 1000);
+
   const [
     revenueRows,
     bookingTotals,
@@ -50,6 +55,7 @@ const summary = asyncHandler(async (req, res) => {
     statusRows,
     customerTotal,
     customersToday,
+    customerLoginRows,
     activeVehicleTypes,
     fleetCounts,
     driverCounts,
@@ -85,6 +91,56 @@ const summary = asyncHandler(async (req, res) => {
 
     Customer.countDocuments({}),
     Customer.countDocuments({ createdAt: { $gte: todayStart } }),
+
+    /**
+     * The login figures, in one pass over the customers collection.
+     *
+     * Counted from `lastLoginAt` and `loginCount` on the customer rather than
+     * from the activity log, because the log is best-effort and prunable while
+     * these numbers are reported as fact. Registration counts as a login - it
+     * signs the customer straight in - so `everLoggedIn` is never lower than it
+     * should be for an account that has only ever been used once.
+     *
+     * "Active" is a 30-day window. Anything shorter makes the number swing on
+     * a quiet weekend; anything longer stops distinguishing a live customer
+     * from a lapsed one.
+     */
+    Customer.aggregate([
+      {
+        $group: {
+          _id: null,
+          everLoggedIn: { $sum: { $cond: [{ $ifNull: ['$lastLoginAt', false] }, 1, 0] } },
+          loggedInToday: {
+            $sum: { $cond: [{ $gte: ['$lastLoginAt', todayStart] }, 1, 0] },
+          },
+          activeLast7Days: {
+            $sum: { $cond: [{ $gte: ['$lastLoginAt', weekStart] }, 1, 0] },
+          },
+          activeLast30Days: {
+            $sum: { $cond: [{ $gte: ['$lastLoginAt', monthWindowStart] }, 1, 0] },
+          },
+          /**
+           * Sign-ins, not people.
+           *
+           * `loginCount` was added after this collection had customers in it,
+           * so an account that signed in before it existed has no counter -
+           * only a `lastLoginAt`. Summing the raw field would report fewer
+           * total sign-ins than there are customers who have signed in, which
+           * reads as a bug rather than as missing history. A customer with a
+           * `lastLoginAt` and no counter is therefore counted as one.
+           */
+          totalLogins: {
+            $sum: {
+              $max: [
+                { $ifNull: ['$loginCount', 0] },
+                { $cond: [{ $ifNull: ['$lastLoginAt', false] }, 1, 0] },
+              ],
+            },
+          },
+        },
+      },
+      { $project: { _id: 0 } },
+    ]),
 
     VehicleType.countDocuments({ isActive: true }),
 
@@ -154,6 +210,13 @@ const summary = asyncHandler(async (req, res) => {
   };
 
   const byStatus = Object.fromEntries(statusRows.map((row) => [row._id, row.count]));
+  const customerLogins = customerLoginRows[0] || {
+    everLoggedIn: 0,
+    loggedInToday: 0,
+    activeLast7Days: 0,
+    activeLast30Days: 0,
+    totalLogins: 0,
+  };
 
   return ok(
     res,
@@ -181,9 +244,24 @@ const summary = asyncHandler(async (req, res) => {
         cancelled: byStatus[BOOKING_STATUS.CANCELLED] || 0,
       },
 
+      /**
+       * Customers, split three ways because the three answer different
+       * questions: how many accounts exist, how many have ever been used, and
+       * how many are being used now. The gap between the first two is the
+       * registration funnel; the gap between the second and third is churn.
+       */
       customers: {
         total: customerTotal,
         today: customersToday,
+        registered: customerTotal,
+        everLoggedIn: customerLogins.everLoggedIn || 0,
+        neverLoggedIn: Math.max(0, customerTotal - (customerLogins.everLoggedIn || 0)),
+        loggedInToday: customerLogins.loggedInToday || 0,
+        activeLast7Days: customerLogins.activeLast7Days || 0,
+        activeLast30Days: customerLogins.activeLast30Days || 0,
+        // Sign-ins, not people: one customer on three devices is three.
+        totalLogins: customerLogins.totalLogins || 0,
+        activeBasis: 'Signed in within the last 30 days',
       },
 
       /**

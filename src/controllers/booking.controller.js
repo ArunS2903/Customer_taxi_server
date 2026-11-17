@@ -125,18 +125,51 @@ const getPaymentIntent = asyncHandler(async (req, res) => {
       bookingCode: booking.bookingCode,
       payment: paymentService.buildIntent(booking),
       /**
-       * Spelt out for the client, because the screen that opens GPay has to
-       * explain what happens next or the customer will expect the app to know
-       * they paid.
+       * Spelt out for the client, because the screen that opens a UPI app has
+       * to explain what happens next or the customer will expect this server
+       * to know they paid. It cannot: a direct transfer into the operator's
+       * UPI ID has no status anyone can query, which is exactly why a
+       * reference is asked for and checked.
        */
       verification: {
         required: true,
         instructions:
-          'After paying in GPay, copy the UPI transaction ID from the receipt and submit it here. ' +
-          'We confirm it against our account, usually within a few hours.',
+          'Pay the full amount in your UPI app, then copy the 12-digit UPI transaction ID (UTR) ' +
+          'from the receipt and submit it here. We check it against our account and confirm your ' +
+          'payment, usually within a few hours.',
       },
     },
     'OK'
+  );
+});
+
+// --- POST /bookings/:bookingId/payment/acknowledge --------------------------
+
+/**
+ * The Completed and Confirm Paid actions, which the app shows only once the
+ * payment has been verified. See `acknowledge` in payment.service.js for why
+ * neither of them changes a status.
+ */
+const acknowledgePayment = asyncHandler(async (req, res) => {
+  const booking = await bookingService.getOwnedBooking(req.params.bookingId, req.customer._id);
+  const updated = await paymentService.acknowledge({
+    booking,
+    customer: req.customer,
+    action: req.body.action,
+  });
+
+  try {
+    socket.emitBookingUpdate(updated, 'booking:updated');
+  } catch {
+    // Logged inside the socket service.
+  }
+
+  return ok(
+    res,
+    { booking: updated.toPublicJSON() },
+    req.body.action === 'completed'
+      ? 'Thanks for confirming the travel is complete.'
+      : 'Thanks for confirming your payment.'
   );
 });
 
@@ -362,6 +395,7 @@ const getCancellationPolicy = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
+  acknowledgePayment,
   quoteHire,
   createBooking,
   getPaymentIntent,

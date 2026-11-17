@@ -12,15 +12,51 @@ const {
 } = require('../constants/domain');
 
 /**
- * New online payments use Razorpay orders. A client callback is never proof:
- * the callback signature is checked here, then the payment is fetched from
- * Razorpay and must be captured for this booking's exact amount before Paid is
- * written. The UPI-reference functions remain for historical bookings.
+ * Online payment, in two modes, and the one rule they share.
+ *
+ * `razorpay` - a gateway checkout. A client callback is never proof: the
+ * callback signature is checked here, then the payment is fetched back from
+ * Razorpay and must be captured, for this booking, for the exact amount,
+ * before Paid is written.
+ *
+ * `upi` - a direct intent into the operator's own UPI ID (UPI_PAYEE_VPA). The
+ * customer pays the full amount in one transaction from whichever UPI app they
+ * have, then hands back the UTR from their receipt. This mode collects money
+ * perfectly well and verifies nothing: a personal or sole-proprietor VPA has
+ * no status API to call, so the UTR is a claim, and an administrator confirms
+ * it against the bank credit.
+ *
+ * The shared rule: `payment.isTruePayment` is written by exactly two things -
+ * a provider-confirmed capture, or an administrator's confirmation (including
+ * cash taken in hand). A customer's own claim moves the booking to Awaiting
+ * Verification and no further. Everything the app gates on verified payment
+ * reads that flag, so there is one place to be right about.
  */
 
-/** Whether this deployment can offer GPay at all. */
-function isGpayEnabled() {
+/** Razorpay checkout, which can confirm its own payments. */
+function isRazorpayEnabled() {
   return Boolean(env.razorpay.keyId && env.razorpay.keySecret);
+}
+
+/** A direct UPI ID to collect into, which cannot. */
+function isDirectUpiEnabled() {
+  return Boolean(env.upi.payeeVpa);
+}
+
+/** Whether online payment can be offered at all, by either route. */
+function isGpayEnabled() {
+  return isRazorpayEnabled() || isDirectUpiEnabled();
+}
+
+/**
+ * Which online route a new booking would use. Razorpay wins where both are
+ * configured, because a payment it can verify by itself is strictly better
+ * than one that needs an administrator.
+ */
+function onlineMode() {
+  if (isRazorpayEnabled()) return 'razorpay';
+  if (isDirectUpiEnabled()) return 'upi';
+  return null;
 }
 
 /** The payment methods a customer may actually choose right now. */
@@ -28,6 +64,34 @@ function offeredMethods() {
   return isGpayEnabled()
     ? [PAYMENT_METHOD.GPAY, PAYMENT_METHOD.CASH]
     : [PAYMENT_METHOD.CASH];
+}
+
+/**
+ * The payee a direct-UPI customer is paying, for the app's payment sheet.
+ * Null when this deployment has no UPI ID configured.
+ */
+function upiPayee() {
+  if (!isDirectUpiEnabled()) return null;
+  return {
+    vpa: env.upi.payeeVpa,
+    name: env.upi.payeeName || env.brand.appName,
+  };
+}
+
+/**
+ * Does this string look like a UPI transaction reference?
+ *
+ * A sanity check and nothing more - see the note on `upi.referencePattern` in
+ * config/env.js for why it is deliberately permissive. Nothing is marked paid
+ * because this returned true.
+ */
+function isValidUpiReference(value) {
+  try {
+    return new RegExp(env.upi.referencePattern).test(String(value || '').trim());
+  } catch {
+    // A malformed pattern in the environment must not reject every payment.
+    return /^[A-Za-z0-9]{6,30}$/.test(String(value || '').trim());
+  }
 }
 
 function razorpayMinorAmount(amount) {
@@ -41,10 +105,10 @@ function razorpayMinorAmount(amount) {
 }
 
 async function razorpayRequest(path, { method = 'GET', body } = {}) {
-  if (!isGpayEnabled()) {
+  if (!isRazorpayEnabled()) {
     throw ApiError.conflict(
-      'Online payment is not configured. Please choose Cash on Travel.',
-      'GPAY_NOT_CONFIGURED'
+      'Card and wallet checkout is not configured on this server.',
+      'RAZORPAY_NOT_CONFIGURED'
     );
   }
 
@@ -299,6 +363,10 @@ async function verifyRazorpayPayment({
           paymentStatus: PAYMENT_STATUS.PAID,
           'payment.razorpayPaymentId': paymentId,
           'payment.transactionId': paymentId,
+          // The provider confirmed a capture for this booking's exact amount,
+          // which is the only automatic route to the proof flag.
+          'payment.isTruePayment': true,
+          'payment.verifiedBy': 'gateway',
           'payment.verifiedAt': now,
           'payment.verifiedByAdminId': null,
           'payment.verifiedByAdminName': 'Razorpay',
@@ -369,17 +437,45 @@ function referenceFor(booking) {
 function buildIntent(booking) {
   if (booking.payment?.gateway === 'razorpay') {
     throw ApiError.badRequest(
-      'This booking uses Razorpay checkout, not a direct UPI intent.',
+      'This booking uses gateway checkout, not a direct UPI intent.',
       'PAYMENT_GATEWAY_MISMATCH'
     );
   }
-  if (!env.upi.payeeVpa) {
+  if (booking.paymentMethod !== PAYMENT_METHOD.GPAY) {
+    throw ApiError.badRequest(
+      'This booking is set to pay by cash, so there is nothing to pay online.',
+      'PAYMENT_METHOD_NOT_ONLINE',
+      { paymentMethod: booking.paymentMethod }
+    );
+  }
+  if (booking.paymentStatus === PAYMENT_STATUS.PAID) {
+    throw ApiError.conflict('This booking is already paid.', 'PAYMENT_ALREADY_PAID');
+  }
+  if (booking.bookingStatus === BOOKING_STATUS.CANCELLED) {
+    throw ApiError.conflict('A cancelled booking cannot be paid.', 'BOOKING_CANCELLED');
+  }
+
+  // The VPA stored on the booking wins over the current configuration: a
+  // customer part-way through paying must not be redirected to a different
+  // account because the operator changed theirs this morning.
+  const payeeVpa = booking.payment?.payeeVpa || env.upi.payeeVpa;
+  if (!payeeVpa) {
     throw ApiError.conflict(
-      'Online payment is not configured. Please choose Cash on Travel.',
+      'Online payment is not configured. Please choose Cash on Pay.',
       'GPAY_NOT_CONFIGURED'
     );
   }
 
+  /**
+   * The full outstanding amount, always, and never a figure from the client.
+   *
+   * Partial payment is refused by construction rather than by validation:
+   * there is no parameter here for a customer to put a smaller number in, and
+   * `am` is locked by the `tn`/`tr` pair that identifies the booking. A UPI app
+   * will let a determined customer edit the amount on some handsets, which is
+   * exactly why settlement is checked against this figure before anything is
+   * marked paid - see `submitReference` and `verify`.
+   */
   const amount = booking.payment?.amount ?? booking.displayFare;
 
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -390,10 +486,10 @@ function buildIntent(booking) {
   }
 
   const reference = referenceFor(booking);
-  const payeeName = env.upi.payeeName || env.upi.payeeVpa;
+  const payeeName = booking.payment?.payeeName || env.upi.payeeName || env.brand.appName;
 
   const params = new URLSearchParams({
-    pa: env.upi.payeeVpa,
+    pa: payeeVpa,
     pn: payeeName,
     am: amount.toFixed(2),
     cu: env.upi.currency || 'INR',
@@ -406,15 +502,29 @@ function buildIntent(booking) {
   const query = params.toString();
 
   return {
+    /**
+     * The standard intent. Android offers it to every installed UPI app, which
+     * is what the customer wants: the operator's UPI ID accepts money from any
+     * of them, and insisting on one would turn away anyone who uses another.
+     */
     intentUrl: `upi://pay?${query}`,
-    // Google Pay's own scheme. Same parameters, different host.
+    // App-specific schemes, for a client that wants to offer named buttons.
     gpayUrl: `tez://upi/pay?${query}`,
-    payeeVpa: env.upi.payeeVpa,
+    phonePeUrl: `phonepe://pay?${query}`,
+    paytmUrl: `paytmmp://pay?${query}`,
+    payeeVpa,
     payeeName,
     amount,
     currency: env.upi.currency || 'INR',
     currencySymbol: booking.payment?.currencySymbol || '₹',
     reference,
+    /**
+     * What the customer has to do when they come back, spelled out so the app
+     * does not have to carry its own copy of the rule.
+     */
+    requiresReference: true,
+    referenceLabel: 'UPI transaction ID (UTR)',
+    referenceHint: 'Usually a 12-digit number on your payment receipt.',
   };
 }
 
@@ -425,15 +535,22 @@ function buildIntent(booking) {
  * through Razorpay after checkout, and cash stays Pending until confirmed.
  */
 function initialPayment({ amount, currency, currencySymbol, method, bookingCode }) {
-  const payeeKnown = method === PAYMENT_METHOD.GPAY && Boolean(env.upi.payeeVpa);
+  const isOnline = method === PAYMENT_METHOD.GPAY;
+  const gateway = isOnline ? onlineMode() : null;
+  // Only a direct-UPI booking names a payee: a Razorpay checkout collects into
+  // the merchant account, and writing a VPA on it would describe the wrong
+  // destination on the customer's own receipt.
+  const payee = gateway === 'upi' ? upiPayee() : null;
 
   return {
     amount,
     currency,
     currencySymbol,
-    gateway: method === PAYMENT_METHOD.GPAY && isGpayEnabled() ? 'razorpay' : null,
-    payeeVpa: payeeKnown ? env.upi.payeeVpa : null,
-    payeeName: payeeKnown ? env.upi.payeeName || env.upi.payeeVpa : null,
+    gateway,
+    payeeVpa: payee?.vpa || null,
+    payeeName: payee?.name || null,
+    isTruePayment: false,
+    verifiedBy: null,
     reference: String(bookingCode || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase() || null,
     transactionSubmittedAt: null,
     history: [
@@ -443,8 +560,10 @@ function initialPayment({ amount, currency, currencySymbol, method, bookingCode 
         byRole: 'customer',
         note:
           method === PAYMENT_METHOD.CASH
-            ? 'Cash on travel - to be collected on arrival.'
-            : 'Awaiting payment by GPay.',
+            ? 'Cash on pay - to be collected when the travel is complete.'
+            : gateway === 'upi'
+              ? `Awaiting online payment by UPI to ${payee?.vpa || 'the operator'}.`
+              : 'Awaiting online payment.',
       },
     ],
   };
@@ -484,12 +603,26 @@ async function submitReference({ booking, customer, transactionId }) {
 
   if (booking.payment?.gateway === 'razorpay') {
     throw ApiError.badRequest(
-      'Razorpay payments must be verified by the payment provider.',
+      'Gateway payments are verified by the payment provider, not by a reference.',
       'PAYMENT_GATEWAY_VERIFICATION_REQUIRED'
     );
   }
 
   const reference = String(transactionId).trim().toUpperCase();
+
+  /**
+   * Checked here as well as in the validator because this is the only place
+   * that knows the deployment's pattern, and because a mistyped UTR costs the
+   * customer a rejection and a second trip through the payment screen.
+   */
+  if (!isValidUpiReference(reference)) {
+    throw ApiError.badRequest(
+      'That does not look like a transaction reference. Copy it exactly as it appears on your payment receipt.',
+      'PAYMENT_REFERENCE_INVALID',
+      { field: 'transactionId' }
+    );
+  }
+
   const now = new Date();
 
   /**
@@ -611,6 +744,10 @@ async function verify({ booking, admin, note }) {
     {
       $set: {
         paymentStatus: PAYMENT_STATUS.PAID,
+        // An administrator checked the bank credit. That is a confirmation of
+        // money received, so it carries the same weight as a gateway capture.
+        'payment.isTruePayment': true,
+        'payment.verifiedBy': 'admin',
         'payment.verifiedAt': now,
         'payment.verifiedByAdminId': admin._id,
         'payment.verifiedByAdminName': admin.name || admin.username || null,
@@ -669,6 +806,8 @@ async function reject({ booking, admin, reason }) {
     {
       $set: {
         paymentStatus: PAYMENT_STATUS.PENDING,
+        'payment.isTruePayment': false,
+        'payment.verifiedBy': null,
         'payment.rejectedAt': now,
         'payment.rejectionReason': reason,
         'payment.transactionSubmittedAt': null,
@@ -720,6 +859,9 @@ async function markCashCollected({ booking, admin, note }) {
     {
       $set: {
         paymentStatus: PAYMENT_STATUS.PAID,
+        // Cash in hand is money received, confirmed by the person who took it.
+        'payment.isTruePayment': true,
+        'payment.verifiedBy': 'cash',
         'payment.collectedAt': now,
         'payment.verifiedAt': now,
         'payment.verifiedByAdminId': admin._id,
@@ -778,7 +920,17 @@ async function confirmCashPaid({ booking, customer }) {
     {
       $set: {
         paymentStatus: PAYMENT_STATUS.PAID,
+        /**
+         * Cash is the one case where the customer's word settles the payment,
+         * and it is not an exception to the rule above so much as a different
+         * fact: there was never a transaction to verify, only a handover that
+         * both sides were present for. The admin panel can still correct it,
+         * and `verifiedBy: 'cash'` says who said so.
+         */
+        'payment.isTruePayment': true,
+        'payment.verifiedBy': 'cash',
         'payment.collectedAt': now,
+        'payment.customerConfirmedPaidAt': now,
         'payment.verifiedAt': now,
         'payment.verifiedByAdminId': null,
         'payment.verifiedByAdminName': null,
@@ -808,8 +960,90 @@ async function confirmCashPaid({ booking, customer }) {
   return updated;
 }
 
+/**
+ * The customer's own acknowledgements after a verified payment: the Completed
+ * and Confirm Paid actions in the app.
+ *
+ * Gated on `isTruePayment` rather than on `paymentStatus`, because the whole
+ * point of the pair of buttons is that they appear only once the money has
+ * actually been confirmed. A customer who merely submitted a UTR sees nothing
+ * here until an administrator - or the gateway - has confirmed it.
+ *
+ * Neither action changes the booking's status or its payment status. Closing a
+ * booking is the operator's decision (see BOOKING_STATUS_TRANSITIONS), and a
+ * payment already verified cannot become more verified. What these record is
+ * the customer's half of the receipt, which is what makes a later dispute
+ * resolvable: two timestamps from two parties rather than one from the office.
+ */
+async function acknowledge({ booking, customer, action }) {
+  if (!booking.payment?.isTruePayment) {
+    throw ApiError.conflict(
+      'This payment has not been verified yet, so there is nothing to confirm. ' +
+        'We will update the booking as soon as the payment is confirmed.',
+      'PAYMENT_NOT_VERIFIED',
+      { paymentStatus: booking.paymentStatus }
+    );
+  }
+
+  const field =
+    action === 'completed' ? 'payment.customerCompletedAt' : 'payment.customerConfirmedPaidAt';
+  const now = new Date();
+
+  const updated = await Booking.findOneAndUpdate(
+    {
+      _id: booking._id,
+      customerId: customer._id,
+      'payment.isTruePayment': true,
+      // Idempotent: a second tap on an already-recorded acknowledgement is a
+      // double tap, not an error, and is handled below rather than refused.
+      [field]: null,
+    },
+    {
+      $set: { [field]: now },
+      $push: {
+        'payment.history': {
+          status: booking.paymentStatus,
+          at: now,
+          byRole: 'customer',
+          byId: customer._id.toString(),
+          byName: customer.fullName || null,
+          note:
+            action === 'completed'
+              ? 'Customer marked the travel complete.'
+              : 'Customer confirmed the payment.',
+        },
+      },
+    },
+    { new: true }
+  );
+
+  if (updated) {
+    logger.info(`Booking ${updated.bookingCode}: customer acknowledged "${action}".`);
+    return updated;
+  }
+
+  // Already recorded, or the booking moved on. Return the current document so
+  // the app re-renders from the truth rather than showing an error for a tap
+  // that had already been counted.
+  const current = await Booking.findById(booking._id);
+  if (current && current.customerId.toString() === customer._id.toString()) {
+    return current;
+  }
+
+  throw ApiError.conflict(
+    'This booking changed while it was being confirmed. Refresh and try again.',
+    'PAYMENT_STATE_CHANGED'
+  );
+}
+
 module.exports = {
   isGpayEnabled,
+  isRazorpayEnabled,
+  isDirectUpiEnabled,
+  onlineMode,
+  upiPayee,
+  isValidUpiReference,
+  acknowledge,
   offeredMethods,
   razorpayMinorAmount,
   createRazorpayOrder,

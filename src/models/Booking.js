@@ -233,11 +233,46 @@ const paymentSchema = new mongoose.Schema(
     amount: { type: Number, required: true, min: 0 },
     currency: { type: String, default: 'INR', uppercase: true, maxlength: 3 },
     currencySymbol: { type: String, default: '₹', maxlength: 4 },
-    gateway: { type: String, enum: ['razorpay'], default: null },
 
-    /** Legacy direct-UPI payee details, retained for older bookings. */
+    /**
+     * How this payment is being collected.
+     *
+     * `razorpay` is a gateway checkout the provider can confirm for us. `upi`
+     * is a direct intent into the operator's own UPI ID - the money arrives
+     * just the same, but nothing can query its status, so it is settled by an
+     * administrator checking the bank credit. `null` is cash.
+     */
+    gateway: { type: String, enum: ['razorpay', 'upi'], default: null },
+
+    /** The UPI ID the customer paid into, and the name their app displayed. */
     payeeVpa: { type: String, trim: true, default: null },
     payeeName: { type: String, trim: true, default: null },
+
+    /**
+     * Whether real money has been confirmed as received for this booking.
+     *
+     * The spec calls this `IsTruePayment`, and the distinction it draws is
+     * worth keeping sharp: `paymentStatus === 'Paid'` is a *state*, which the
+     * operator can also reach by taking cash; this flag is a *proof*, and only
+     * two things may set it.
+     *
+     *   1. The payment provider confirmed a captured payment for this exact
+     *      booking and amount (services/payment.service.js, verifyRazorpayPayment).
+     *   2. An administrator checked the bank credit against the customer's UTR
+     *      and confirmed it (payment.service.js, verify) - or took the cash.
+     *
+     * A customer saying they have paid never sets it. That is the whole point:
+     * the app only shows the Completed / Confirm Paid actions once this is
+     * true, so an unverified claim cannot unlock them.
+     */
+    isTruePayment: { type: Boolean, default: false },
+
+    /** How the payment was proved: who or what confirmed the money arrived. */
+    verifiedBy: {
+      type: String,
+      enum: ['gateway', 'admin', 'cash', null],
+      default: null,
+    },
 
     /**
      * Our own reference, put in the UPI `tr` field so a bank statement line can
@@ -271,6 +306,18 @@ const paymentSchema = new mongoose.Schema(
 
     // Set when cash is taken on arrival, so a cash booking has a time too.
     collectedAt: { type: Date, default: null },
+
+    /**
+     * The customer's own acknowledgements, shown as the Completed and Confirm
+     * Paid actions once the payment is verified.
+     *
+     * Recorded rather than acted on: neither closes a booking or moves money,
+     * because both of those are the operator's to decide. They are the
+     * customer's side of the receipt, and the admin booking page shows them so
+     * a dispute has two timestamps in it rather than one.
+     */
+    customerConfirmedPaidAt: { type: Date, default: null },
+    customerCompletedAt: { type: Date, default: null },
 
     history: { type: [paymentEventSchema], default: [] },
   },
@@ -581,10 +628,17 @@ bookingSchema.methods.paymentJSON = function paymentJSON({ includePayee = false 
       currencySymbol: this.fareBreakdown?.currencySymbol || '₹',
       transactionId: null,
       isPaid: this.isPaid,
+      // A booking written before the flag existed was never gateway-verified,
+      // so reporting false is the honest answer rather than a missing field.
+      isTruePayment: false,
+      verifiedBy: null,
       verifiedAt: null,
       collectedAt: null,
       awaitingVerification: false,
       rejectionReason: null,
+      canConfirmCompletion: false,
+      customerConfirmedPaidAt: null,
+      customerCompletedAt: null,
       history: [],
     };
   }
@@ -603,8 +657,19 @@ bookingSchema.methods.paymentJSON = function paymentJSON({ includePayee = false 
     isPaid: this.isPaid,
     awaitingVerification: this.paymentStatus === PAYMENT_STATUS.AWAITING_VERIFICATION,
 
+    /**
+     * Proof, as opposed to state - see the field's note on the schema. The app
+     * gates the Completed and Confirm Paid actions on this, which is why it is
+     * reported separately from `isPaid`.
+     */
+    isTruePayment: Boolean(payment.isTruePayment),
+    verifiedBy: payment.verifiedBy || null,
+    verifiedByName: payment.verifiedByAdminName || null,
+    canConfirmCompletion: Boolean(payment.isTruePayment),
+    customerConfirmedPaidAt: payment.customerConfirmedPaidAt || null,
+    customerCompletedAt: payment.customerCompletedAt || null,
+
     verifiedAt: payment.verifiedAt || null,
-    verifiedBy: payment.verifiedByAdminName || null,
     collectedAt: payment.collectedAt || null,
 
     rejectionReason: payment.rejectionReason || null,

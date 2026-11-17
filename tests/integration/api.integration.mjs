@@ -61,6 +61,18 @@ function section(title) {
 }
 
 const uniquePhone = `+9198${String(Date.now()).slice(-8)}`;
+
+/**
+ * The address this run's codes are delivered to.
+ *
+ * With OTP_PHONE_DELIVERY=email (the deployment default), a code requested for
+ * a mobile number goes to the email address registered against it - and for a
+ * *registration*, where no account exists yet, to the address sent with the
+ * request. So the email has to be decided before the first send-otp call and
+ * reused by the register call, or the two would disagree and the account would
+ * be created against an address that never received a code.
+ */
+const uniqueEmail = `smoke.${Date.now()}@example.com`;
 const password = 'Password123';
 
 const PICKUP = {
@@ -131,10 +143,15 @@ async function main() {
   );
 
   const sendOtp = await call('POST', '/auth/send-otp', {
-    body: { phone: uniquePhone, purpose: 'register' },
+    body: { phone: uniquePhone, email: uniqueEmail, purpose: 'register' },
   });
   check('send-otp returns 200', sendOtp.status === 200, sendOtp.body);
   check('send-otp masks the destination', typeof sendOtp.body?.data?.maskedDestination === 'string', sendOtp.body);
+  check(
+    'send-otp reports where the code went',
+    ['sms', 'email'].includes(sendOtp.body?.data?.deliveryChannel),
+    sendOtp.body?.data
+  );
   const devOtp = sendOtp.body?.data?.devOtp;
   check('send-otp echoes devOtp while mocked', typeof devOtp === 'string', sendOtp.body?.data);
 
@@ -163,7 +180,7 @@ async function main() {
     body: {
       fullName: 'Smoke Test',
       phone: uniquePhone,
-      email: `smoke.${Date.now()}@example.com`,
+      email: uniqueEmail,
       password,
       confirmPassword: password,
       verificationToken,
@@ -595,6 +612,28 @@ async function main() {
       'the payment is Awaiting Verification, never Paid',
       reference.body?.data?.booking?.payment?.status === 'Awaiting Verification',
       reference.body?.data?.booking?.payment?.status
+    );
+
+    /**
+     * The assertion the whole flag exists for: a customer's own claim is not
+     * proof. Only a gateway capture or an administrator's confirmation may set
+     * `isTruePayment`, and the app shows the Completed / Confirm Paid actions
+     * on the strength of it.
+     */
+    check(
+      'a submitted reference does not make the payment true',
+      reference.body?.data?.booking?.payment?.isTruePayment === false,
+      reference.body?.data?.booking?.payment
+    );
+
+    const earlyAck = await call('POST', `/bookings/${gpayId}/payment/acknowledge`, {
+      token,
+      body: { action: 'confirm_paid' },
+    });
+    check(
+      'Completed / Confirm Paid are refused before the payment is verified',
+      earlyAck.status === 409 && earlyAck.body?.code === 'PAYMENT_NOT_VERIFIED',
+      { status: earlyAck.status, code: earlyAck.body?.code }
     );
   } else {
     // UPI_PAYEE_VPA is unset, so GPay is withheld rather than offered broken.

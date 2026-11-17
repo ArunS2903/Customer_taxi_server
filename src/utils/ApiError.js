@@ -35,6 +35,10 @@ class ApiError extends Error {
     return new ApiError(409, code, message, details);
   }
 
+  static badGateway(message, code = 'BAD_GATEWAY', details) {
+    return new ApiError(502, code, message, details);
+  }
+
   static tooManyRequests(message = 'Too many requests. Please try again later.', code = 'RATE_LIMITED', details) {
     return new ApiError(429, code, message, details);
   }

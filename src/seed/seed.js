@@ -215,22 +215,36 @@ const VEHICLES = [
   },
 ];
 
+/**
+ * The operator's own details, which the app shows on the Support screen and
+ * behind the Contact button on a booking.
+ *
+ * Seeded once and then left alone - `seedBusinessContact` below does not
+ * overwrite an existing row, because these are the real numbers an operator
+ * edits in the panel and a re-seed must not revert them. Change them here only
+ * for a fresh install; change them in the admin panel for a live one.
+ *
+ * The phone numbers and the website are placeholders until the operator sets
+ * their own. They are deliberately obvious placeholders rather than
+ * plausible-looking numbers: a wrong number a customer actually dials is worse
+ * than one that is visibly unset.
+ */
 const BUSINESS_CONTACT = {
-  businessName: 'Your Taxi Service',
-  adminContactName: 'Customer Support',
-  adminPhone: '+919000000000',
-  adminEmail: 'support@example.com',
-  supportPhone: '+919000000001',
-  supportEmail: 'help@example.com',
-  whatsappNumber: '+919000000001',
+  businessName: process.env.APP_NAME || 'PP Travels & Cab',
+  adminContactName: 'PP Travels Service',
+  adminPhone: process.env.SEED_SUPPORT_PHONE || '+919000000000',
+  adminEmail: process.env.SEED_SUPPORT_EMAIL || 'arunsivalingam29@gmail.com',
+  supportPhone: process.env.SEED_SUPPORT_PHONE || '+919000000000',
+  supportEmail: process.env.SEED_SUPPORT_EMAIL || 'arunsivalingam29@gmail.com',
+  whatsappNumber: process.env.SEED_SUPPORT_PHONE || '+919000000000',
   addressLine: '1 Example Road',
   city: 'Coimbatore',
   state: 'Tamil Nadu',
   postalCode: '641001',
   country: 'India',
-  websiteUrl: 'https://example.com',
-  termsUrl: 'https://example.com/terms',
-  privacyUrl: 'https://example.com/privacy',
+  websiteUrl: '',
+  termsUrl: '',
+  privacyUrl: '',
   workingHours: 'Mon-Sun, 24 hours',
   supportHours: 'Mon-Sun, 6:00 to 23:00',
   isActive: true,

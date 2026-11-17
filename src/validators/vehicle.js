@@ -34,13 +34,21 @@ const optionalString = (max) =>
 const optionalNumber = (options = {}) =>
   z.preprocess(
     (value) => (value === '' || value === null || value === undefined ? undefined : value),
-    z.coerce.number({ invalid_type_error: 'Must be a number.' }).min(options.min ?? 0).optional()
+    z.coerce.number({ error: 'Must be a number.' }).min(options.min ?? 0).optional()
   );
 
 const optionalDate = z.preprocess(
   (value) => (value === '' || value === null ? undefined : value),
-  z.coerce.date({ invalid_type_error: 'Not a valid date.' }).optional()
+  z.coerce.date({ error: 'Not a valid date.' }).optional()
 );
+
+const requiredNumber = (requiredMessage, invalidMessage) =>
+  z.preprocess(
+    (value) => (value === undefined ? undefined : Number(value)),
+    z.number({
+      error: (issue) => (issue.input === undefined ? requiredMessage : invalidMessage),
+    })
+  );
 
 /**
  * `features` from three possible shapes: a real array (JSON client), a JSON
@@ -76,70 +84,76 @@ const currentYear = new Date().getFullYear();
 
 const baseVehicleFields = {
   name: z
-    .string({ required_error: 'Vehicle name is required.' })
+    .string({ error: 'Vehicle name is required.' })
     .trim()
     .min(2, 'Enter a name for this vehicle.')
     .max(80),
 
   brand: z
-    .string({ required_error: 'Brand is required.' })
+    .string({ error: 'Brand is required.' })
     .trim()
     .min(1, 'Brand is required.')
     .max(60),
 
   model: z
-    .string({ required_error: 'Model is required.' })
+    .string({ error: 'Model is required.' })
     .trim()
     .min(1, 'Model is required.')
     .max(60),
 
-  year: z.coerce
-    .number({ required_error: 'Year is required.', invalid_type_error: 'Year must be a number.' })
-    .int('Year must be a whole number.')
-    .min(1980, 'Year must be 1980 or later.')
-    .max(currentYear + 1, `Year cannot be later than ${currentYear + 1}.`),
+  year: requiredNumber('Year is required.', 'Year must be a number.').pipe(
+    z
+      .number()
+      .int('Year must be a whole number.')
+      .min(1980, 'Year must be 1980 or later.')
+      .max(currentYear + 1, `Year cannot be later than ${currentYear + 1}.`)
+  ),
 
   category: z.enum(VEHICLE_CATEGORY_VALUES, {
-    errorMap: () => ({ message: `Category must be one of: ${VEHICLE_CATEGORY_VALUES.join(', ')}.` }),
+    error: () => `Category must be one of: ${VEHICLE_CATEGORY_VALUES.join(', ')}.`,
   }),
 
   registrationNumber: z
-    .string({ required_error: 'Registration number is required.' })
+    .string({ error: 'Registration number is required.' })
     .trim()
     .min(4, 'Registration number is too short.')
     .max(20, 'Registration number is too long.')
     // Normalised to uppercase without spaces or hyphens by the model hook.
     .regex(/^[A-Za-z0-9\s-]+$/, 'Registration number can only contain letters, numbers, spaces and hyphens.'),
 
-  seatingCapacity: z.coerce
-    .number({ required_error: 'Seating capacity is required.' })
-    .int('Seating capacity must be a whole number.')
-    .min(1, 'Seating capacity must be at least 1.')
-    .max(80, 'Seating capacity cannot exceed 80.'),
+  seatingCapacity: requiredNumber(
+    'Seating capacity is required.',
+    'Seating capacity must be a number.'
+  ).pipe(
+    z
+      .number()
+      .int('Seating capacity must be a whole number.')
+      .min(1, 'Seating capacity must be at least 1.')
+      .max(80, 'Seating capacity cannot exceed 80.')
+  ),
 
   fuelType: z.enum(FUEL_TYPE_VALUES, {
-    errorMap: () => ({ message: `Fuel type must be one of: ${FUEL_TYPE_VALUES.join(', ')}.` }),
+    error: () => `Fuel type must be one of: ${FUEL_TYPE_VALUES.join(', ')}.`,
   }),
 
   transmission: z.enum(TRANSMISSION_VALUES, {
-    errorMap: () => ({ message: `Transmission must be one of: ${TRANSMISSION_VALUES.join(', ')}.` }),
+    error: () => `Transmission must be one of: ${TRANSMISSION_VALUES.join(', ')}.`,
   }),
 
   description: optionalString(2000),
   features: featuresInput,
 
-  pricePerDay: z.coerce
-    .number({ required_error: 'Price per day is required.' })
-    .min(0, 'Price per day cannot be negative.'),
+  pricePerDay: requiredNumber(
+    'Price per day is required.',
+    'Price per day must be a number.'
+  ).pipe(z.number().min(0, 'Price per day cannot be negative.')),
 
   pricePerKm: optionalNumber(),
   securityDeposit: optionalNumber(),
 
   availabilityStatus: z
     .enum(AVAILABILITY_STATUS_VALUES, {
-      errorMap: () => ({
-        message: `Availability must be one of: ${AVAILABILITY_STATUS_VALUES.join(', ')}.`,
-      }),
+      error: () => `Availability must be one of: ${AVAILABILITY_STATUS_VALUES.join(', ')}.`,
     })
     .optional(),
 
@@ -201,16 +215,14 @@ const imageIdParamSchema = z.object({
 /** Reorder takes the full list of image ids in their new order. */
 const reorderImagesSchema = z.object({
   imageIds: z
-    .array(objectId, { required_error: 'Send the image ids in their new order.' })
+    .array(objectId, { error: 'Send the image ids in their new order.' })
     .min(1, 'Send at least one image id.')
     .max(10),
 });
 
 const updateAvailabilitySchema = z.object({
   availabilityStatus: z.enum(AVAILABILITY_STATUS_VALUES, {
-    errorMap: () => ({
-      message: `Availability must be one of: ${AVAILABILITY_STATUS_VALUES.join(', ')}.`,
-    }),
+    error: () => `Availability must be one of: ${AVAILABILITY_STATUS_VALUES.join(', ')}.`,
   }),
 });
 

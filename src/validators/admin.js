@@ -18,14 +18,14 @@ const { checkAdminPassword, MAX_LENGTH } = require('../utils/adminPasswordPolicy
  */
 
 const emailInput = z
-  .string({ required_error: 'Email address is required.' })
+  .string({ error: 'Email address is required.' })
   .trim()
   .toLowerCase()
   .email('Enter a valid email address.')
   .max(160);
 
 const usernameInput = z
-  .string({ required_error: 'Username is required.' })
+  .string({ error: 'Username is required.' })
   .trim()
   .toLowerCase()
   .min(3, 'Username must be at least 3 characters.')
@@ -36,7 +36,7 @@ const usernameInput = z
   );
 
 const nameInput = z
-  .string({ required_error: 'Full name is required.' })
+  .string({ error: 'Full name is required.' })
   .trim()
   .min(2, 'Enter the full name.')
   .max(80, 'Name must be 80 characters or fewer.')
@@ -44,7 +44,7 @@ const nameInput = z
 
 /** Enforces the shared policy and reports the first unmet rule by name. */
 const passwordInput = z
-  .string({ required_error: 'Password is required.' })
+  .string({ error: 'Password is required.' })
   .max(MAX_LENGTH, `Password must be ${MAX_LENGTH} characters or fewer.`)
   .superRefine((value, ctx) => {
     const result = checkAdminPassword(value);
@@ -64,7 +64,7 @@ const passwordInput = z
   });
 
 const otpCodeInput = z
-  .string({ required_error: 'Enter the code we emailed you.' })
+  .string({ error: 'Enter the code we emailed you.' })
   .trim()
   .regex(/^\d{4,8}$/, 'The code should be 4 to 8 digits.');
 
@@ -89,13 +89,13 @@ const signupSchema = z.object({
 /** Login accepts a username or an email in the same `identifier` field. */
 const loginSchema = z.object({
   identifier: z
-    .string({ required_error: 'Enter your username or email address.' })
+    .string({ error: 'Enter your username or email address.' })
     .trim()
     .toLowerCase()
     .min(3, 'Enter your username or email address.')
     .max(160),
   password: z
-    .string({ required_error: 'Password is required.' })
+    .string({ error: 'Password is required.' })
     .min(1, 'Password is required.')
     .max(MAX_LENGTH),
 });
@@ -121,7 +121,7 @@ const forgotPasswordSchema = z.object({
 const resetPasswordSchema = z.object({
   email: emailInput,
   verificationToken: z
-    .string({ required_error: 'Verify your code first.' })
+    .string({ error: 'Verify your code first.' })
     .trim()
     .min(10, 'Verify your code first.')
     .max(200),
@@ -155,14 +155,53 @@ const adminIdParamSchema = z.object({
 
 const updateAdminStatusSchema = z.object({
   status: z.enum(ADMIN_STATUS_VALUES, {
-    errorMap: () => ({ message: `Status must be one of: ${ADMIN_STATUS_VALUES.join(', ')}.` }),
+    error: () => `Status must be one of: ${ADMIN_STATUS_VALUES.join(', ')}.`,
   }),
 });
 
 const updateAdminRoleSchema = z.object({
   role: z.enum(ADMIN_ROLE_VALUES, {
-    errorMap: () => ({ message: `Role must be one of: ${ADMIN_ROLE_VALUES.join(', ')}.` }),
+    error: () => `Role must be one of: ${ADMIN_ROLE_VALUES.join(', ')}.`,
   }),
+});
+
+// --- Admin invitations ------------------------------------------------------
+
+/**
+ * Inviting an address to create an account.
+ *
+ * `role` is accepted but applied only at verification, and never to the first
+ * account on a new install - see the admin auth controller. `expiresInDays` is
+ * optional because the common case is a single colleague who will sign up this
+ * afternoon, not a policy that needs invitations to lapse.
+ */
+const createInviteSchema = z.object({
+  email: emailInput,
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Enter the full name.')
+    .max(80, 'Name must be 80 characters or fewer.')
+    .optional(),
+  role: z.enum(ADMIN_ROLE_VALUES).default('admin'),
+  note: z.string().trim().max(300).optional(),
+  expiresInDays: z.coerce.number().int().min(1).max(365).optional(),
+});
+
+const listInvitesQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  status: z.enum(['pending', 'registered', 'revoked']).optional(),
+  search: z.string().trim().max(160).optional(),
+});
+
+const inviteIdParamSchema = z.object({
+  inviteId: objectId,
+});
+
+/** The unauthenticated probe behind the login page's "Create one" link. */
+const signupEligibilitySchema = z.object({
+  email: emailInput,
 });
 
 // --- Activity logs and customers --------------------------------------------
@@ -171,7 +210,7 @@ const updateAdminRoleSchema = z.object({
  * Shared date-range coercion. An invalid date string is rejected rather than
  * silently becoming `Invalid Date`, which Mongo would match nothing against.
  */
-const dateInput = z.coerce.date({ invalid_type_error: 'Not a valid date.' });
+const dateInput = z.coerce.date({ error: 'Not a valid date.' });
 
 const listActivityQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -202,7 +241,7 @@ const updateCustomerStatusSchema = z.object({
   // 'active' unblocks, 'suspended' blocks. Mirrors CUSTOMER_STATUS so the
   // customer app's existing suspension handling applies unchanged.
   status: z.enum(['active', 'suspended'], {
-    errorMap: () => ({ message: 'Status must be "active" or "suspended".' }),
+    error: () => 'Status must be "active" or "suspended".',
   }),
   reason: z.string().trim().max(300).optional(),
 });
@@ -226,6 +265,11 @@ module.exports = {
   adminIdParamSchema,
   updateAdminStatusSchema,
   updateAdminRoleSchema,
+
+  createInviteSchema,
+  listInvitesQuerySchema,
+  inviteIdParamSchema,
+  signupEligibilitySchema,
 
   listActivityQuerySchema,
   listCustomersQuerySchema,

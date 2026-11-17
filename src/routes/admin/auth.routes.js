@@ -19,6 +19,21 @@ const router = express.Router();
 router.post('/signup', adminOtpLimiter, validate(schemas.signupSchema), controller.signup);
 
 /**
+ * POST /admin/auth/signup-eligibility - Body: { email }
+ *
+ * Whether this address may create an account, which is what decides if the
+ * sign-in page offers its "Create one" link. POST rather than GET so the
+ * address does not end up in access logs; rate limited, because it answers a
+ * question about a specific address. See the controller for the trade-off.
+ */
+router.post(
+  '/signup-eligibility',
+  adminLoginLimiter,
+  validate(schemas.signupEligibilitySchema),
+  controller.signupEligibility
+);
+
+/**
  * POST /admin/auth/verify-otp
  * Body: { email, otp }
  *

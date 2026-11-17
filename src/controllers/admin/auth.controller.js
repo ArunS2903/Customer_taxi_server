@@ -1,6 +1,7 @@
 'use strict';
 
 const Admin = require('../../models/Admin');
+const AdminInvite = require('../../models/AdminInvite');
 const ApiError = require('../../utils/ApiError');
 const asyncHandler = require('../../utils/asyncHandler');
 const logger = require('../../config/logger');
@@ -55,11 +56,37 @@ function contextOf(req) {
   };
 }
 
-/** Is this address allowed to register at all? */
-function isAllowedEmail(email) {
-  const allowed = env.admin.allowedEmails;
-  if (!allowed.length) return false;
-  return allowed.includes(String(email).toLowerCase().trim());
+/**
+ * Is this address allowed to register at all?
+ *
+ * Two independent doors, and an address needs only one of them:
+ *
+ *   1. ADMIN_ALLOWED_EMAILS, the deployment-level list. This is the bootstrap
+ *      - it is how the first account gets in when there is nobody to invite
+ *      them - and the emergency door when nobody can sign in to issue an
+ *      invitation.
+ *   2. A pending AdminInvite, created by a super admin from the Admin Users
+ *      page. This is the normal route, and the one the panel can operate
+ *      without a server restart.
+ *
+ * Async because of the second, which is a database read. Everything that calls
+ * it awaits it; the signup handler and the eligibility probe below are the
+ * only two.
+ */
+async function isAllowedEmail(email) {
+  const normalized = String(email || '').toLowerCase().trim();
+  if (!normalized) return false;
+
+  if (env.admin.allowedEmails.includes(normalized)) return true;
+
+  const invite = await AdminInvite.findUsable(normalized);
+  return Boolean(invite);
+}
+
+/** Whether any route into sign-up is open at all, for the closed-door message. */
+async function isSignupOpen() {
+  if (env.admin.allowedEmails.length) return true;
+  return Boolean(await AdminInvite.exists({ status: 'pending' }));
 }
 
 /**
@@ -104,16 +131,17 @@ function readRefreshToken(req) {
 const signup = asyncHandler(async (req, res) => {
   const { name, username, email, password } = req.body;
 
-  if (!env.admin.allowedEmails.length) {
+  if (!(await isSignupOpen())) {
     throw ApiError.forbidden(
-      'Admin sign-up is closed on this server. Ask an existing super admin to add your address to ADMIN_ALLOWED_EMAILS, or bootstrap the first account with "npm run seed:admin".',
+      'Admin sign-up is closed on this server. Ask an existing super admin to invite your address from the Admin Users page, ' +
+        'or bootstrap the first account with "npm run seed:admin".',
       'SIGNUP_CLOSED'
     );
   }
 
-  if (!isAllowedEmail(email)) {
+  if (!(await isAllowedEmail(email))) {
     throw ApiError.forbidden(
-      'That email address is not on the list of addresses allowed to create an admin account.',
+      'That email address has not been approved to create an admin account. Ask an administrator to invite it first.',
       'EMAIL_NOT_ALLOWED'
     );
   }
@@ -200,6 +228,59 @@ const signup = asyncHandler(async (req, res) => {
   );
 });
 
+// --- POST /admin/auth/signup-eligibility ------------------------------------
+
+/**
+ * Whether this address may create an account, which is what decides if the
+ * login page shows its "Create one" link.
+ *
+ * Deliberately a POST, not a GET with the address in the query string: an
+ * email address in a URL ends up in access logs, browser history and any proxy
+ * in between, and this endpoint is reachable without a session.
+ *
+ * It is an enumeration oracle, and that is a considered trade rather than an
+ * oversight. The alternative - showing the sign-up link to everyone - means
+ * every uninvited person fills in a four-field form, proves their email with a
+ * code, and only then gets told no, which is worse for them and no better for
+ * us. What leaks is whether a specific address was invited to an admin panel
+ * whose URL the asker already has, and the rate limiter in front of this route
+ * is what stops that being swept at scale.
+ *
+ * It never reveals whether an *account* exists, only whether one *may be
+ * created* - an address with a live account comes back `canSignUp: false`,
+ * same as an uninvited one.
+ */
+const signupEligibility = asyncHandler(async (req, res) => {
+  const email = String(req.body.email || '').toLowerCase().trim();
+
+  const [allowed, existing] = await Promise.all([
+    isAllowedEmail(email),
+    Admin.findOne({ email }).select('isEmailVerified'),
+  ]);
+
+  const alreadyRegistered = Boolean(existing && existing.isEmailVerified);
+  const canSignUp = allowed && !alreadyRegistered;
+
+  return ok(
+    res,
+    {
+      email,
+      canSignUp,
+      reason: canSignUp
+        ? 'approved'
+        : alreadyRegistered
+          ? 'already_registered'
+          : 'not_invited',
+      message: canSignUp
+        ? 'This address has been approved. You can create your account.'
+        : alreadyRegistered
+          ? 'An account already exists for this address. Please sign in.'
+          : 'This address has not been approved for an admin account. Ask an administrator to invite it.',
+    },
+    'OK'
+  );
+});
+
 // --- POST /admin/auth/verify-otp --------------------------------------------
 
 /**
@@ -250,6 +331,29 @@ const verifyOtp = asyncHandler(async (req, res) => {
 
   // The code did its job; drop every record for this address.
   await adminOtpService.clearForEmail(email, ADMIN_OTP_PURPOSE.SIGNUP_VERIFY);
+
+  /**
+   * Close the invitation that let this address in.
+   *
+   * Done after verification rather than at sign-up, because an unverified
+   * sign-up can be retried and consuming the invitation on the first attempt
+   * would lock out somebody who mistyped their password and started again.
+   *
+   * The invited role is applied here too, but only to a non-first account: the
+   * first verified admin is a super admin by the rule above whatever any
+   * invitation said, since there has to be someone who can approve the rest.
+   */
+  const invite = await AdminInvite.findUsable(email);
+  if (invite) {
+    if (!isFirst && invite.role === ADMIN_ROLE.SUPER_ADMIN) {
+      admin.role = ADMIN_ROLE.SUPER_ADMIN;
+      await admin.save();
+    }
+    invite.status = 'registered';
+    invite.registeredAt = new Date();
+    invite.registeredAdminId = admin._id;
+    await invite.save();
+  }
 
   void activityLog.recordAudit({
     action: AUDIT_ACTION.ADMIN_SIGNUP,
@@ -591,6 +695,7 @@ const passwordPolicy = asyncHandler(async (req, res) => {
 
 module.exports = {
   signup,
+  signupEligibility,
   verifyOtp,
   resendOtp,
   login,

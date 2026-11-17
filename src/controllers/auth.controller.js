@@ -12,6 +12,8 @@ const { OTP_CHANNEL, OTP_PURPOSE, CUSTOMER_STATUS } = require('../constants/doma
 const otpService = require('../services/otp.service');
 const tokenService = require('../services/token.service');
 const notificationService = require('../services/notification.service');
+const activityLog = require('../services/activityLog.service');
+const { ACTIVITY_ACTION } = require('../constants/admin');
 
 /**
  * Account verification policy
@@ -114,12 +116,30 @@ const sendOtp = asyncHandler(async (req, res) => {
   }
 
   const { ip, userAgent } = contextOf(req);
+
+  /**
+   * Where the code goes when the customer typed a mobile number.
+   *
+   * For an existing account that is the address on the account - the customer
+   * does not get to name it, or an attacker with somebody's mobile number
+   * could have the code sent to an inbox of their own choosing. Registration
+   * is the one case where the body is trusted, because there is no account yet
+   * and the same request is about to create one with that address on it.
+   */
+  const deliveryEmail =
+    channel === OTP_CHANNEL.SMS
+      ? purpose === OTP_PURPOSE.REGISTER
+        ? req.body.email?.toLowerCase() || null
+        : existing?.email || null
+      : null;
+
   const result = await otpService.requestOtp({
     channel,
     destination,
     purpose,
     requestIp: ip,
     userAgent,
+    deliveryEmail,
   });
 
   return ok(res, result, 'Verification code sent.');
@@ -158,12 +178,19 @@ const verifyOtp = asyncHandler(async (req, res) => {
     }
 
     customer.lastLoginAt = new Date();
+    customer.loginCount = (customer.loginCount || 0) + 1;
     await customer.save();
 
     await attachDevice(customer, fcmToken, platform);
     const session = await tokenService.issueSession(customer, contextOf(req));
 
     logger.info(`Login via OTP: ${customer._id}`);
+    void activityLog.record({
+      action: ACTIVITY_ACTION.LOGIN,
+      customer,
+      req,
+      metadata: { method: 'otp', identifier: field },
+    });
     return ok(res, sessionResponse(customer, session), 'Signed in.');
   }
 
@@ -229,6 +256,8 @@ const register = asyncHandler(async (req, res) => {
     phoneVerified,
     emailVerified: false,
     lastLoginAt: new Date(),
+    // Registration signs the customer straight in, so it is a login.
+    loginCount: 1,
   });
 
   // Email-only signups get a verification code they can redeem later. Failure
@@ -251,8 +280,15 @@ const register = asyncHandler(async (req, res) => {
   await attachDevice(customer, req.body.fcmToken, req.body.platform);
   const session = await tokenService.issueSession(customer, contextOf(req));
 
-  logger.info(`Registered customer ${customer._id} (${phone || email})`);
+  logger.info(`Registered customer ${customer._id} (${maskPhone(phone) || maskEmail(email)})`);
   notificationService.notifyAccount('registered', customer).catch(() => {});
+  void activityLog.record({ action: ACTIVITY_ACTION.REGISTER, customer, req });
+  void activityLog.record({
+    action: ACTIVITY_ACTION.LOGIN,
+    customer,
+    req,
+    metadata: { method: 'registration' },
+  });
 
   return created(
     res,
@@ -316,12 +352,19 @@ const login = asyncHandler(async (req, res) => {
   }
 
   customer.lastLoginAt = new Date();
+  customer.loginCount = (customer.loginCount || 0) + 1;
   await customer.save();
 
   await attachDevice(customer, fcmToken, platform);
   const session = await tokenService.issueSession(customer, contextOf(req));
 
   logger.info(`Login: ${customer._id} via ${field}`);
+  void activityLog.record({
+    action: ACTIVITY_ACTION.LOGIN,
+    customer,
+    req,
+    metadata: { method: otp ? 'otp' : 'password', identifier: field },
+  });
   return ok(res, sessionResponse(customer, session), 'Signed in.');
 });
 
@@ -339,6 +382,15 @@ const refreshToken = asyncHandler(async (req, res) => {
 
 const logout = asyncHandler(async (req, res) => {
   const { refreshToken: presented, fcmToken, allDevices } = req.body;
+
+  if (req.customer) {
+    void activityLog.record({
+      action: ACTIVITY_ACTION.LOGOUT,
+      customer: req.customer,
+      req,
+      metadata: { allDevices: Boolean(allDevices) },
+    });
+  }
 
   if (allDevices && req.customer) {
     await tokenService.revokeAllForCustomer(req.customer._id);

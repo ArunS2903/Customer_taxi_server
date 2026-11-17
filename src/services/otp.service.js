@@ -8,6 +8,7 @@ const { sha256, randomNumericCode, randomToken } = require('../utils/password');
 const { OTP_CHANNEL } = require('../constants/domain');
 const smsProvider = require('./sms.provider');
 const emailProvider = require('./email.provider');
+const emailTemplate = require('./emailTemplate.service');
 const { maskPhone, maskEmail } = require('../utils/phone');
 
 /**
@@ -27,27 +28,56 @@ const { maskPhone, maskEmail } = require('../utils/phone');
 
 const VERIFICATION_TOKEN_TTL_MS = 10 * 60 * 1000;
 
+function minutesToExpiry() {
+  return Math.max(1, Math.round(env.otp.ttlSeconds / 60));
+}
+
+/** The SMS wording. Kept to one segment where the brand name allows it. */
 function messageFor(purpose, code) {
-  const minutes = Math.round(env.otp.ttlSeconds / 60);
+  const minutes = minutesToExpiry();
   switch (purpose) {
     case 'reset_password':
-      return `${code} is your password reset code. It expires in ${minutes} minutes. Do not share it with anyone.`;
+      return `${code} is your ${env.brand.appName} password reset code. It expires in ${minutes} minutes. Do not share it with anyone.`;
     case 'login':
-      return `${code} is your login code. It expires in ${minutes} minutes. Do not share it with anyone.`;
+      return `${code} is your ${env.brand.appName} login code. It expires in ${minutes} minutes. Do not share it with anyone.`;
     default:
-      return `${code} is your verification code. It expires in ${minutes} minutes. Do not share it with anyone.`;
+      return `${code} is your ${env.brand.appName} verification code. It expires in ${minutes} minutes. Do not share it with anyone.`;
   }
 }
 
-function subjectFor(purpose) {
-  switch (purpose) {
-    case 'reset_password':
-      return 'Your password reset code';
-    case 'login':
-      return 'Your login code';
-    default:
-      return 'Verify your email address';
+/**
+ * Decides where a code is actually delivered, which is not always the thing the
+ * customer typed.
+ *
+ * A customer signs in with their mobile number, but the code goes to the email
+ * address registered against that number - that is the deployment policy
+ * (OTP_PHONE_DELIVERY, see config/env.js), and it is why `destination` and the
+ * delivery address are separate ideas here. The OTP row stays keyed on the
+ * identifier the customer typed, because that is what they will be verified
+ * against; only the transport changes.
+ *
+ * Throws rather than quietly texting when the policy says email and the account
+ * has no address: sending the code somewhere the customer is not expecting it
+ * is worse than saying so.
+ */
+function resolveDelivery({ channel, destination, deliveryEmail }) {
+  if (channel === OTP_CHANNEL.EMAIL) {
+    return { via: OTP_CHANNEL.EMAIL, to: destination };
   }
+
+  const policy = env.otp.phoneDeliveryChannel;
+  if (policy === 'sms') return { via: OTP_CHANNEL.SMS, to: destination };
+
+  const address = String(deliveryEmail || '').trim().toLowerCase();
+  if (address) return { via: OTP_CHANNEL.EMAIL, to: address };
+
+  if (policy === 'auto') return { via: OTP_CHANNEL.SMS, to: destination };
+
+  throw ApiError.badRequest(
+    'There is no email address on this account to send the code to. Add one in your profile, or contact support.',
+    'OTP_NO_EMAIL_ON_ACCOUNT',
+    { field: 'email' }
+  );
 }
 
 /**
@@ -58,9 +88,20 @@ function subjectFor(purpose) {
  * developer can complete the flow without an SMS gateway; it is never present
  * in a production response.
  */
-async function requestOtp({ channel, destination, purpose, requestIp, userAgent }) {
+async function requestOtp({
+  channel,
+  destination,
+  purpose,
+  requestIp,
+  userAgent,
+  deliveryEmail,
+}) {
   const now = Date.now();
   const normalizedDestination = String(destination).toLowerCase();
+
+  // Resolved before any code is minted: a delivery address we cannot work out
+  // should fail the request, not leave a live code nobody can receive.
+  const delivery = resolveDelivery({ channel, destination: normalizedDestination, deliveryEmail });
 
   // Resend cooldown: look at the most recent unconsumed code for this target.
   const latest = await Otp.findOne({ destination: normalizedDestination, purpose })
@@ -115,17 +156,28 @@ async function requestOtp({ channel, destination, purpose, requestIp, userAgent 
 
   let mocked = false;
   try {
-    if (channel === OTP_CHANNEL.SMS) {
+    if (delivery.via === OTP_CHANNEL.SMS) {
       const result = await smsProvider.sendSms({
-        to: normalizedDestination,
+        to: delivery.to,
         message: messageFor(purpose, code),
       });
       mocked = Boolean(result.mocked);
     } else {
+      const minutes = minutesToExpiry();
+      const { subject, html } = emailTemplate.otpEmail({
+        code,
+        purpose,
+        minutes,
+        // Named in the email so a customer signing in by mobile number can see
+        // which account the code belongs to, without the full number being in
+        // an inbox that may be shared or synced.
+        maskedIdentifier: channel === OTP_CHANNEL.SMS ? maskPhone(normalizedDestination) : null,
+      });
       const result = await emailProvider.sendEmail({
-        to: normalizedDestination,
-        subject: subjectFor(purpose),
-        text: messageFor(purpose, code),
+        to: delivery.to,
+        subject,
+        text: emailTemplate.otpText({ code, purpose, minutes }),
+        html,
       });
       mocked = Boolean(result.mocked);
     }
@@ -133,7 +185,15 @@ async function requestOtp({ channel, destination, purpose, requestIp, userAgent 
     // Delivery failed, so the code is unusable. Retire it rather than leaving
     // the customer staring at a screen waiting for an SMS that will not arrive.
     await Otp.deleteOne({ _id: record._id });
-    logger.error(`OTP delivery failed for ${normalizedDestination}: ${err.message}`);
+    logger.error(
+      `OTP delivery failed for ${maskPhone(normalizedDestination)} via ${delivery.via}: ${err.message}`
+    );
+    if (err.twilioCode === 21608) {
+      throw ApiError.badGateway(
+        'This Twilio trial account can only send SMS to verified recipient numbers. Verify this phone number in Twilio Console or upgrade the account, then try again.',
+        'OTP_RECIPIENT_NOT_VERIFIED'
+      );
+    }
     throw ApiError.internal(
       'We could not send the verification code right now. Please try again.',
       'OTP_DELIVERY_FAILED'
@@ -143,6 +203,14 @@ async function requestOtp({ channel, destination, purpose, requestIp, userAgent 
   return {
     maskedDestination:
       channel === OTP_CHANNEL.SMS ? maskPhone(normalizedDestination) : maskEmail(normalizedDestination),
+    /**
+     * Where the code actually went, which the app shows on the OTP screen.
+     * Without it a customer who typed a mobile number is told to check for an
+     * SMS that was never sent, and gives up before looking at their inbox.
+     */
+    deliveryChannel: delivery.via,
+    deliveredTo:
+      delivery.via === OTP_CHANNEL.EMAIL ? maskEmail(delivery.to) : maskPhone(delivery.to),
     expiresAt,
     resendAfter,
     expiresInSeconds: env.otp.ttlSeconds,
@@ -249,4 +317,4 @@ async function consumeVerificationToken({ destination, purpose, verificationToke
   return true;
 }
 
-module.exports = { requestOtp, verifyOtp, consumeVerificationToken };
+module.exports = { requestOtp, verifyOtp, consumeVerificationToken, resolveDelivery };

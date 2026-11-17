@@ -156,7 +156,11 @@ bookingRouter.get(
   bookingController.getBooking
 );
 
-/** Legacy direct-UPI endpoints for older bookings. */
+/**
+ * Direct UPI: the intent that opens the customer's UPI app, and the reference
+ * they bring back from it. See services/payment.service.js for why a reference
+ * is needed at all.
+ */
 bookingRouter.post(
   '/:bookingId/payment/intent',
   validate(schemas.bookingIdParamSchema, 'params'),
@@ -183,13 +187,30 @@ bookingRouter.post(
 );
 
 /**
- * The customer's direct-UPI reference claim on a legacy booking.
+ * The customer's claim that they have paid, carrying the UTR from their UPI
+ * receipt. Moves the booking to Awaiting Verification and no further.
  */
 bookingRouter.post(
   '/:bookingId/payment/reference',
+  bookingLimiter,
   validate(schemas.bookingIdParamSchema, 'params'),
   validate(schemas.paymentReferenceSchema),
   bookingController.submitPaymentReference
+);
+
+/**
+ * POST /bookings/:bookingId/payment/acknowledge - Body: { action }
+ *
+ * The Completed and Confirm Paid actions, which the app offers only after the
+ * payment has been verified. Records the customer's acknowledgement; changes
+ * no status.
+ */
+bookingRouter.post(
+  '/:bookingId/payment/acknowledge',
+  bookingLimiter,
+  validate(schemas.bookingIdParamSchema, 'params'),
+  validate(schemas.paymentAcknowledgementSchema),
+  bookingController.acknowledgePayment
 );
 bookingRouter.get(
   '/:bookingId/cancellation-policy',

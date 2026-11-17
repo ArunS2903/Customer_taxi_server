@@ -3,7 +3,13 @@
 const Customer = require('../models/Customer');
 const Notification = require('../models/Notification');
 const logger = require('../config/logger');
-const { NOTIFICATION_TYPE, PAYMENT_METHOD } = require('../constants/domain');
+const { env } = require('../config/env');
+const {
+  BOOKING_STATUS,
+  NOTIFICATION_TYPE,
+  PAYMENT_METHOD,
+  PAYMENT_STATUS,
+} = require('../constants/domain');
 const pushService = require('./push.service');
 const smsProvider = require('./sms.provider');
 const socket = require('./socket');
@@ -110,6 +116,19 @@ function shortDate(value) {
 function period(booking) {
   if (!booking.hire?.startAt || !booking.hire?.endAt) return '';
   return `${shortDate(booking.hire.startAt)} to ${shortDate(booking.hire.endAt)}`;
+}
+
+/**
+ * The first, most identifying part of an address.
+ *
+ * A full formatted address runs to three or four SMS segments on its own, so
+ * the leading component - the one a customer would say out loud to a driver -
+ * is what goes in a text.
+ */
+function shortAddress(address) {
+  const value = String(address || '').trim();
+  if (!value) return 'your pickup point';
+  return value.split(',')[0].slice(0, 40);
 }
 
 /** The car, as a customer would recognise it. */
@@ -257,6 +276,63 @@ const smsTemplates = {
       `Vehicle ${driver.vehicleModel || booking.vehicleTypeName}${plate}` +
       `${booking.hire ? `, ${period(booking)}` : ''}.`
     );
+  },
+
+  /**
+   * Every status an administrator sets, texted to the customer.
+   *
+   * One template per status rather than a single "your booking is now X",
+   * because the useful half of each message is different: Confirmed needs the
+   * dates, Driver Arrived needs the pickup, Completed needs what is owed. A
+   * generic sentence would be cheaper to write and worth less to read.
+   *
+   * The fallback at the end matters as much as the cases above it: a status
+   * added to BOOKING_STATUS later must still produce a sensible text rather
+   * than silently sending nothing, which is what a missing template would do.
+   */
+  statusChanged: (booking) => {
+    const code = booking.bookingCode;
+    const brand = env.brand.appName;
+
+    switch (booking.bookingStatus) {
+      case BOOKING_STATUS.CONFIRMED:
+        return (
+          `${brand}: booking ${code} is CONFIRMED. ${vehicleLabel(booking)}` +
+          `${booking.hire ? ` ${period(booking)}` : ''}. Total ${money(booking)}.`
+        );
+
+      case BOOKING_STATUS.DRIVER_ASSIGNED:
+        return booking.driver?.name
+          ? `${brand}: booking ${code} - driver allocated. ${booking.driver.name}` +
+              `${booking.driver.phone ? `, ${booking.driver.phone}` : ''}.`
+          : `${brand}: booking ${code} is now DRIVER ASSIGNED.`;
+
+      case BOOKING_STATUS.DRIVER_ARRIVED:
+        return (
+          `${brand}: your driver has arrived for booking ${code} at ` +
+          `${shortAddress(booking.pickup?.address)}.`
+        );
+
+      case BOOKING_STATUS.IN_PROGRESS:
+        return `${brand}: booking ${code} has started. Have a safe journey.`;
+
+      case BOOKING_STATUS.COMPLETED:
+        return (
+          `${brand}: booking ${code} is COMPLETED. ` +
+          (booking.paymentStatus === PAYMENT_STATUS.PAID
+            ? `Payment of ${money(booking)} received. Thank you for travelling with us.`
+            : `Amount due ${money(booking)}. Pay online or by cash in the app.`)
+        );
+
+      case BOOKING_STATUS.CANCELLED:
+        return smsTemplates.bookingCancelled(booking);
+
+      case BOOKING_STATUS.PENDING:
+        return `${brand}: booking ${code} is back to PENDING while we confirm it.`;
+
+      default:
+        return `${brand}: booking ${code} is now ${booking.bookingStatus}.`;
+    }
   },
 
   paymentConfirmed: (booking) =>

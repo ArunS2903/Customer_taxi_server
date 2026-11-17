@@ -52,7 +52,9 @@ async function sendViaTwilio({ to, message }) {
 
   if (!response.ok) {
     const detail = payload?.message || `HTTP ${response.status}`;
-    throw new Error(`Twilio rejected the message: ${detail}`);
+    const error = new Error(`Twilio rejected the message: ${detail}`);
+    error.twilioCode = payload?.code;
+    throw error;
   }
 
   return { mocked: false, providerMessageId: payload.sid };

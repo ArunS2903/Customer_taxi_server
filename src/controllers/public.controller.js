@@ -6,6 +6,7 @@ const { ok } = require('../utils/ApiResponse');
 const { env } = require('../config/env');
 const {
   CANCELLATION_REASONS,
+  PAYMENT_METHOD,
   PAYMENT_METHOD_VALUES,
   PAYMENT_STATUS_VALUES,
   BOOKING_STATUS_VALUES,
@@ -51,6 +52,35 @@ const getBusinessContact = asyncHandler(async (req, res) => {
 const getAppConfig = asyncHandler(async (req, res) =>
   ok(res, {
     apiVersion: 'v1',
+
+    /**
+     * The product name, served rather than compiled into the client so a
+     * rebrand is a deployment change and not an app-store release.
+     */
+    appName: env.brand.appName,
+
+    /**
+     * How to label each stored payment method.
+     *
+     * The stored values stay as they are - `GPay` and `Cash` are on thousands
+     * of historical bookings, and renaming an enum to change a button caption
+     * would mean migrating every one of them. So the wording lives here: the
+     * app reads these labels, and the database keeps its own vocabulary.
+     */
+    paymentMethodLabels: {
+      [PAYMENT_METHOD.GPAY]: 'Online Payment',
+      [PAYMENT_METHOD.CASH]: 'Cash on Pay',
+      [PAYMENT_METHOD.UPI]: 'UPI',
+      [PAYMENT_METHOD.CARD]: 'Card',
+      [PAYMENT_METHOD.WALLET]: 'Wallet',
+    },
+
+    /**
+     * Where an online payment goes, when this deployment collects by direct
+     * UPI. Shown on the payment sheet so the customer can check the ID in
+     * their UPI app against the one we told them to expect.
+     */
+    upi: paymentService.upiPayee(),
     /**
      * The methods a customer may actually choose, which is narrower than the
      * enum: GPay and Cash on Travel, and GPay only when Razorpay is configured.
@@ -88,9 +118,21 @@ const getAppConfig = asyncHandler(async (req, res) =>
       pushNotifications: Boolean(env.firebase.serviceAccountPath),
       realtimeUpdates: true,
       scheduledBookings: true,
-      /** False means Razorpay is not configured and the app should offer cash only. */
+      /**
+       * False means neither Razorpay nor a UPI ID is configured, and the app
+       * should offer Cash on Pay only.
+       */
+      onlinePayments: paymentService.isGpayEnabled(),
+      // Kept under its old name for clients built before the rename.
       gpayPayments: paymentService.isGpayEnabled(),
-      paymentNeedsVerification: false,
+      /** 'razorpay' | 'upi' | null - which online route this server uses. */
+      onlinePaymentMode: paymentService.onlineMode(),
+      /**
+       * True when an online payment needs a reference from the customer and a
+       * human to confirm it, which is the case for direct UPI. The app uses
+       * this to decide whether to ask for a UTR after the payment app closes.
+       */
+      paymentNeedsVerification: paymentService.onlineMode() === 'upi',
     },
   })
 );

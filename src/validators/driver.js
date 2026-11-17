@@ -29,7 +29,7 @@ const blankToUndefined = (schema) =>
 const optionalString = (max) => blankToUndefined(z.string().trim().max(max).optional());
 
 const optionalDate = blankToUndefined(
-  z.coerce.date({ invalid_type_error: 'Not a valid date.' }).optional()
+  z.coerce.date({ error: 'Not a valid date.' }).optional()
 );
 
 const phoneInput = z
@@ -65,7 +65,7 @@ const baseDriverFields = {
   ),
 
   fullName: z
-    .string({ required_error: "The driver's name is required." })
+    .string({ error: "The driver's name is required." })
     .trim()
     .min(2, "Enter the driver's full name.")
     .max(80),
@@ -78,7 +78,7 @@ const baseDriverFields = {
   ),
 
   licenceNumber: z
-    .string({ required_error: 'Licence number is required.' })
+    .string({ error: 'Licence number is required.' })
     .trim()
     .min(4, 'Licence number is too short.')
     .max(24, 'Licence number is too long.')
@@ -97,7 +97,7 @@ const baseDriverFields = {
 
   experienceYears: blankToUndefined(
     z.coerce
-      .number({ invalid_type_error: 'Years of experience must be a number.' })
+      .number({ error: 'Years of experience must be a number.' })
       .min(0, 'Years of experience cannot be negative.')
       .max(60, 'Enter 60 years or fewer.')
       .optional()
@@ -106,9 +106,7 @@ const baseDriverFields = {
   status: blankToUndefined(
     z
       .enum(DRIVER_STATUS_VALUES, {
-        errorMap: () => ({
-          message: `Status must be one of: ${DRIVER_STATUS_VALUES.join(', ')}.`,
-        }),
+        error: () => `Status must be one of: ${DRIVER_STATUS_VALUES.join(', ')}.`,
       })
       .optional()
   ),
@@ -161,12 +159,12 @@ const updateDriverSchema = z
     alternatePhone: clearable(phoneInput),
     emergencyContactPhone: clearable(phoneInput),
     email: clearable(z.string().trim().toLowerCase().email('Enter a valid email address.').max(160)),
-    licenceExpiryDate: clearable(z.coerce.date({ invalid_type_error: 'Not a valid date.' })),
-    dateOfBirth: clearable(z.coerce.date({ invalid_type_error: 'Not a valid date.' })),
-    joinedOn: clearable(z.coerce.date({ invalid_type_error: 'Not a valid date.' })),
+    licenceExpiryDate: clearable(z.coerce.date({ error: 'Not a valid date.' })),
+    dateOfBirth: clearable(z.coerce.date({ error: 'Not a valid date.' })),
+    joinedOn: clearable(z.coerce.date({ error: 'Not a valid date.' })),
     experienceYears: clearable(
       z.coerce
-        .number({ invalid_type_error: 'Years of experience must be a number.' })
+        .number({ error: 'Years of experience must be a number.' })
         .min(0, 'Years of experience cannot be negative.')
         .max(60, 'Enter 60 years or fewer.')
     ),
@@ -203,7 +201,7 @@ const driverParamSchema = z.object({
 
 const updateStatusSchema = z.object({
   status: z.enum(DRIVER_STATUS_VALUES, {
-    errorMap: () => ({ message: `Status must be one of: ${DRIVER_STATUS_VALUES.join(', ')}.` }),
+    error: () => `Status must be one of: ${DRIVER_STATUS_VALUES.join(', ')}.`,
   }),
 });
 

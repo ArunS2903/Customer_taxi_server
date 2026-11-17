@@ -20,42 +20,46 @@ const {
  */
 
 const phoneInput = z
-  .string({ required_error: 'Mobile number is required.' })
+  .string({ error: 'Mobile number is required.' })
   .trim()
   .min(7, 'Mobile number is too short.')
   .max(20, 'Mobile number is too long.');
 
 const emailInput = z
-  .string({ required_error: 'Email address is required.' })
+  .string({ error: 'Email address is required.' })
   .trim()
   .toLowerCase()
   .email('Enter a valid email address.')
   .max(160);
 
 const passwordInput = z
-  .string({ required_error: 'Password is required.' })
+  .string({ error: 'Password is required.' })
   .min(8, 'Password must be at least 8 characters.')
   .max(128, 'Password must be 128 characters or fewer.');
 
 const fullNameInput = z
-  .string({ required_error: 'Full name is required.' })
+  .string({ error: 'Full name is required.' })
   .trim()
   .min(2, 'Enter your full name.')
   .max(80, 'Name must be 80 characters or fewer.')
   .regex(/^[\p{L}\p{M}\s.'-]+$/u, 'Name can only contain letters, spaces, apostrophes and hyphens.');
 
 const otpCodeInput = z
-  .string({ required_error: 'Enter the code we sent you.' })
+  .string({ error: 'Enter the code we sent you.' })
   .trim()
   .regex(/^\d{4,8}$/, 'The code should be 4 to 8 digits.');
 
 const latitude = z
-  .number({ required_error: 'Latitude is required.', invalid_type_error: 'Latitude must be a number.' })
+  .number({
+    error: (issue) => (issue.input === undefined ? 'Latitude is required.' : 'Latitude must be a number.'),
+  })
   .min(-90, 'Latitude is out of range.')
   .max(90, 'Latitude is out of range.');
 
 const longitude = z
-  .number({ required_error: 'Longitude is required.', invalid_type_error: 'Longitude must be a number.' })
+  .number({
+    error: (issue) => (issue.input === undefined ? 'Longitude is required.' : 'Longitude must be a number.'),
+  })
   .min(-180, 'Longitude is out of range.')
   .max(180, 'Longitude is out of range.');
 
@@ -66,7 +70,7 @@ const objectId = z
 
 const placeInput = z.object({
   address: z
-    .string({ required_error: 'Address is required.' })
+    .string({ error: 'Address is required.' })
     .trim()
     .min(3, 'Address is too short.')
     .max(500, 'Address is too long.'),
@@ -131,7 +135,7 @@ const sendOtpSchema = z
     phone: phoneInput.optional(),
     email: emailInput.optional(),
     purpose: z.enum(OTP_PURPOSE_VALUES, {
-      errorMap: () => ({ message: `Purpose must be one of: ${OTP_PURPOSE_VALUES.join(', ')}.` }),
+      error: () => `Purpose must be one of: ${OTP_PURPOSE_VALUES.join(', ')}.`,
     }),
   })
   .refine((data) => data.phone || data.email, {
@@ -155,7 +159,7 @@ const verifyOtpSchema = z
   });
 
 const refreshTokenSchema = z.object({
-  refreshToken: z.string({ required_error: 'Refresh token is required.' }).trim().min(16),
+  refreshToken: z.string({ error: 'Refresh token is required.' }).trim().min(16),
 });
 
 const logoutSchema = z.object({
@@ -180,7 +184,7 @@ const resetPasswordSchema = z
     phone: phoneInput.optional(),
     email: emailInput.optional(),
     verificationToken: z
-      .string({ required_error: 'Verify the code we sent you first.' })
+      .string({ error: 'Verify the code we sent you first.' })
       .trim()
       .min(16),
     password: passwordInput,
@@ -245,7 +249,7 @@ const notificationPrefsSchema = z
   .refine((data) => Object.keys(data).length > 0, { message: 'Nothing to update.' });
 
 const registerDeviceSchema = z.object({
-  fcmToken: z.string({ required_error: 'FCM token is required.' }).trim().min(10).max(500),
+  fcmToken: z.string({ error: 'FCM token is required.' }).trim().min(10).max(500),
   platform: z.enum(['android', 'ios', 'web']).default('android'),
 });
 
@@ -253,7 +257,7 @@ const deleteAccountSchema = z.object({
   reason: z.string().trim().max(500).optional(),
   // Typed confirmation, so an accidental call cannot start a deletion.
   confirm: z.literal(true, {
-    errorMap: () => ({ message: 'Set confirm to true to request account deletion.' }),
+    error: 'Set confirm to true to request account deletion.',
   }),
 });
 
@@ -335,9 +339,7 @@ const createBookingSchema = refineHirePeriod(
     destination: placeInput,
 
     paymentMethod: z.enum(HIRE_PAYMENT_METHODS, {
-      errorMap: () => ({
-        message: `Payment method must be one of: ${HIRE_PAYMENT_METHODS.join(', ')}.`,
-      }),
+      error: () => `Payment method must be one of: ${HIRE_PAYMENT_METHODS.join(', ')}.`,
     }),
 
     specialInstructions: z.string().trim().max(500).optional(),
@@ -369,12 +371,23 @@ const hireQuoteSchema = refineHirePeriod(
  */
 const paymentReferenceSchema = z.object({
   transactionId: z
-    .string({ required_error: 'Enter the reference number from your GPay receipt.' })
+    .string({ error: 'Enter the UPI transaction ID from your payment receipt.' })
     .trim()
-    .min(6, 'That reference looks too short. Check your GPay receipt.')
-    .max(30, 'That reference looks too long. Check your GPay receipt.')
+    .min(6, 'That reference looks too short. Check your payment receipt.')
+    .max(30, 'That reference looks too long. Check your payment receipt.')
     .regex(/^[A-Za-z0-9]+$/, 'The reference should contain only letters and numbers.')
     .transform((value) => value.toUpperCase()),
+});
+
+/**
+ * The Completed / Confirm Paid acknowledgements. Two fixed verbs rather than a
+ * free string, so the booking document can only ever grow the two timestamps
+ * the model declares.
+ */
+const paymentAcknowledgementSchema = z.object({
+  action: z.enum(['completed', 'confirm_paid'], {
+    error: () => 'Action must be "completed" or "confirm_paid".',
+  }),
 });
 
 const razorpayPaymentVerificationSchema = z.object({
@@ -385,7 +398,7 @@ const razorpayPaymentVerificationSchema = z.object({
 
 const cancelBookingSchema = z.object({
   reason: z
-    .string({ required_error: 'Choose a reason for cancelling.' })
+    .string({ error: 'Choose a reason for cancelling.' })
     .trim()
     .min(2)
     .max(200)
@@ -442,6 +455,7 @@ module.exports = {
   createBookingSchema,
   hireQuoteSchema,
   paymentReferenceSchema,
+  paymentAcknowledgementSchema,
   razorpayPaymentVerificationSchema,
   cancelBookingSchema,
   listBookingsQuerySchema,

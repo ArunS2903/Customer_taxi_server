@@ -81,6 +81,17 @@ const customerSchema = new mongoose.Schema(
     tokenVersion: { type: Number, default: 0 },
 
     lastLoginAt: { type: Date },
+
+    /**
+     * How many times this account has signed in, over its whole life.
+     *
+     * Counted here rather than derived from the activity log because the log is
+     * best-effort and prunable, while the admin dashboard's "customer logins"
+     * figure has to stay right. `lastLoginAt` answers *when*; this answers
+     * *how often*, and the two together are what distinguish a customer who
+     * signed up and never came back from one who uses the app weekly.
+     */
+    loginCount: { type: Number, default: 0, min: 0 },
     deletionRequestedAt: { type: Date },
     deletionReason: { type: String, trim: true, maxlength: 500 },
   },
@@ -94,6 +105,21 @@ const customerSchema = new mongoose.Schema(
 customerSchema.index({ phone: 1 }, { unique: true, sparse: true });
 customerSchema.index({ email: 1 }, { unique: true, sparse: true });
 customerSchema.index({ createdAt: -1 });
+// Drives the dashboard's logged-in / never-signed-in split and the
+// recently-active count, both of which filter on lastLoginAt.
+customerSchema.index({ lastLoginAt: -1 });
+
+/**
+ * Records a sign-in: the timestamp and the running total, in one atomic
+ * update so two devices signing in at once cannot lose a count between a read
+ * and a write. Used by every login path in controllers/auth.controller.js.
+ */
+customerSchema.statics.recordLogin = function recordLogin(customerId) {
+  return this.updateOne(
+    { _id: customerId },
+    { $set: { lastLoginAt: new Date() }, $inc: { loginCount: 1 } }
+  );
+};
 
 customerSchema.pre('validate', function requireOneIdentifier(next) {
   if (!this.phone && !this.email) {
