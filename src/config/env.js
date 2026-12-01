@@ -97,6 +97,22 @@ const env = {
     maxAttempts: int(process.env.OTP_MAX_ATTEMPTS, 5),
     resendCooldownSeconds: int(process.env.OTP_RESEND_COOLDOWN_SECONDS, 30),
     maxPerHour: int(process.env.OTP_MAX_PER_HOUR, 6),
+
+    /**
+     * Whether a generated code may be handed back to the client as `devOtp`.
+     *
+     * This is the requested development affordance: with delivery mocked there
+     * is no inbox and no handset to read the code from, so without it the only
+     * way to complete a sign-in is to read the server's log - which a tester
+     * on a physical handset cannot do while holding the phone.
+     *
+     * It is a *request*, not the decision. The decision is `discloseDevCode`
+     * below, which also requires a non-production environment and a mocked
+     * provider. Kept as a separate flag so a developer can switch the
+     * disclosure off and rehearse the real "check your phone" experience
+     * against the log without changing anything else.
+     */
+    exposeDevCode: bool(process.env.DEV_EXPOSE_OTP, true),
   },
 
   booking: {
@@ -215,6 +231,22 @@ env.isProduction = env.nodeEnv === 'production';
 env.isDevelopment = !env.isProduction;
 
 /**
+ * The single answer to "may this response carry the code itself?".
+ *
+ * Derived here rather than decided at each call site, so there is one place to
+ * read and no route can get it wrong. Production is excluded first and
+ * unconditionally: whatever DEV_EXPOSE_OTP says, a production response never
+ * contains a code. `assertRequiredConfig` separately refuses to boot
+ * production on a mocked provider, so the two guards do not depend on each
+ * other being right.
+ *
+ * Still gated on the provider being mocked at the point of sending (see
+ * otp.service.js): a code that really went out by SMS must not also be echoed
+ * back over HTTP.
+ */
+env.otp.discloseDevCode = !env.isProduction && env.otp.exposeDevCode;
+
+/**
  * Fails fast on misconfiguration instead of booting a server that cannot sign
  * or verify tokens. Called from server.js before the HTTP listener opens.
  */
@@ -281,8 +313,36 @@ function assertRequiredConfig() {
 /** Human readable report of optional integrations that are running on mocks. */
 function configWarnings() {
   const warnings = [];
+
+  /**
+   * Said first, and in these words, because it is the one line that explains
+   * every "why did no SMS arrive" question this configuration produces. The
+   * answer is that nothing was sent and the code is in the response.
+   */
+  if (env.otp.discloseDevCode && (env.sms.provider === 'mock' || env.email.provider === 'mock')) {
+    const mockedChannels = [
+      env.sms.provider === 'mock' ? 'SMS' : null,
+      env.email.provider === 'mock' ? 'email' : null,
+    ]
+      .filter(Boolean)
+      .join(' and ');
+    warnings.push(
+      `DEVELOPMENT OTP MODE - ${mockedChannels} delivery is mocked, so no message of any kind is sent. ` +
+        'Each code is logged above and returned to the client as "devOtp", which the app shows in its ' +
+        'Developer Mode banner. Expiry, the resend cooldown and the attempt cap are all still enforced, ' +
+        'and verification still happens on this server. Set DEV_EXPOSE_OTP=false to stop returning the code.'
+    );
+  }
+
   if (env.sms.provider === 'mock') {
-    warnings.push('SMS_PROVIDER=mock - OTP codes are logged to the console, not texted.');
+    // Worded against OTP_PHONE_DELIVERY, because under the `email` policy no
+    // sign-in code goes near this provider and saying otherwise sends anyone
+    // debugging a missing code to the console instead of the inbox it is in.
+    warnings.push(
+      env.otp.phoneDeliveryChannel === 'email'
+        ? 'SMS_PROVIDER=mock - booking and status texts are logged to the console, not sent. Sign-in codes are unaffected: OTP_PHONE_DELIVERY=email routes them over SMTP.'
+        : 'SMS_PROVIDER=mock - OTP codes are logged to the console, not texted.'
+    );
   }
   if (env.email.provider === 'mock') {
     warnings.push('EMAIL_PROVIDER=mock - verification emails are logged to the console, not sent.');
@@ -319,6 +379,21 @@ function configWarnings() {
   if (env.otp.phoneDeliveryChannel !== 'sms' && env.email.provider === 'mock') {
     warnings.push(
       'OTP_PHONE_DELIVERY routes sign-in codes to email, but EMAIL_PROVIDER=mock - codes are only logged. Set EMAIL_PROVIDER=smtp.'
+    );
+  }
+  /**
+   * Under the `email` policy, SMTP is the only way into any account: there is
+   * no SMS fallback to limp along on. The provider does check its own
+   * credentials, but not until something tries to send - which is one failed
+   * sign-in too late. Said at boot instead.
+   */
+  if (
+    env.otp.phoneDeliveryChannel === 'email' &&
+    env.email.provider === 'smtp' &&
+    !(env.email.smtpHost && env.email.smtpUser && env.email.smtpPassword)
+  ) {
+    warnings.push(
+      'OTP_PHONE_DELIVERY=email makes SMTP the only sign-in path, but SMTP_HOST / SMTP_USER / SMTP_PASSWORD are not all set - every login will fail. SMTP_PASSWORD must be a Google App Password.'
     );
   }
   if (env.storage.provider === 'local') {

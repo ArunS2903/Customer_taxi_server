@@ -84,9 +84,14 @@ function resolveDelivery({ channel, destination, deliveryEmail }) {
  * Creates and delivers an OTP.
  *
  * Returns `{ maskedDestination, expiresAt, resendAfter, devOtp }`. `devOtp` is
- * only populated when the provider is mocked AND we are not in production, so a
- * developer can complete the flow without an SMS gateway; it is never present
- * in a production response.
+ * only populated when the provider is mocked AND `env.otp.discloseDevCode` is
+ * set (non-production, DEV_EXPOSE_OTP on), so a developer can complete the flow
+ * without an SMS gateway; it is never present in a production response.
+ *
+ * Note what this does NOT change: the code is still random, still stored only
+ * as a hash, still expires, still retires its predecessor, and is still
+ * verified by `verifyOtp` on this server. Mocking delivery does not make the
+ * client the authority on whether a code is right.
  */
 async function requestOtp({
   channel,
@@ -181,6 +186,16 @@ async function requestOtp({
       });
       mocked = Boolean(result.mocked);
     }
+    if (mocked && env.otp.discloseDevCode) {
+      // One line a tester can grep for while watching the server, and the
+      // place to look when the app's banner is not showing a code: if this
+      // says "returned to client" and the banner is empty, the build is a
+      // release build and is dropping it, which is intended behaviour.
+      logger.warn(
+        `[DEV OTP] ${code} for ${maskPhone(normalizedDestination)} (${purpose}) - ` +
+          `not sent anywhere, returned to client, expires in ${minutesToExpiry()} min`
+      );
+    }
   } catch (err) {
     // Delivery failed, so the code is unusable. Retire it rather than leaving
     // the customer staring at a screen waiting for an SMS that will not arrive.
@@ -215,8 +230,19 @@ async function requestOtp({
     resendAfter,
     expiresInSeconds: env.otp.ttlSeconds,
     resendInSeconds: env.otp.resendCooldownSeconds,
-    // Development affordance only; see the note on this function.
-    devOtp: mocked && !env.isProduction ? code : undefined,
+    /**
+     * The code itself, for development only.
+     *
+     * Three things must all hold, and they are separate on purpose:
+     *   - `mocked` - the provider that just handled this code did not send it
+     *     anywhere, so echoing it discloses nothing that was also transmitted
+     *   - `env.otp.discloseDevCode` - non-production, and DEV_EXPOSE_OTP on
+     *   - a code was actually generated for this request
+     *
+     * `undefined` rather than null, so JSON.stringify drops the key entirely:
+     * a production response has no `devOtp` field at all, not an empty one.
+     */
+    devOtp: mocked && env.otp.discloseDevCode ? code : undefined,
   };
 }
 

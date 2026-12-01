@@ -65,12 +65,15 @@ const uniquePhone = `+9198${String(Date.now()).slice(-8)}`;
 /**
  * The address this run's codes are delivered to.
  *
- * With OTP_PHONE_DELIVERY=email (the deployment default), a code requested for
- * a mobile number goes to the email address registered against it - and for a
- * *registration*, where no account exists yet, to the address sent with the
- * request. So the email has to be decided before the first send-otp call and
- * reused by the register call, or the two would disagree and the account would
- * be created against an address that never received a code.
+ * Under OTP_PHONE_DELIVERY=email, a code requested for a mobile number goes to
+ * the email address registered against it - and for a *registration*, where no
+ * account exists yet, to the address sent with the request. So the email has to
+ * be decided before the first send-otp call and reused by the register call, or
+ * the two would disagree and the account would be created against an address
+ * that never received a code.
+ *
+ * Carried in under the local `sms` policy too, where it is simply an address on
+ * the new account: this run must not depend on which policy is configured.
  */
 const uniqueEmail = `smoke.${Date.now()}@example.com`;
 const password = 'Password123';

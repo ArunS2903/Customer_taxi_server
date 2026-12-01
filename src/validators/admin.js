@@ -251,6 +251,40 @@ const statsQuerySchema = z.object({
   days: z.coerce.number().int().min(1).max(365).default(30),
 });
 
+const emptyToUndefined = (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value);
+
+const monthParam = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must be in YYYY-MM format.');
+
+const dateParam = z
+  .string()
+  .trim()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in YYYY-MM-DD format.')
+  .refine((value) => {
+    const [y, m, d] = value.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+  }, 'Enter a valid calendar date.');
+
+const dashboardReportQuerySchema = z
+  .object({
+    mode: z.preprocess(emptyToUndefined, z.enum(['all', 'monthly', 'date']).optional()),
+    month: z.preprocess(emptyToUndefined, monthParam.optional()),
+    from: z.preprocess(emptyToUndefined, dateParam.optional()),
+    to: z.preprocess(emptyToUndefined, dateParam.optional()),
+  })
+  .superRefine((data, ctx) => {
+    if (data.from && data.to && data.from > data.to) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['to'],
+        message: 'End date must be on or after start date.',
+      });
+    }
+  });
+
 module.exports = {
   signupSchema,
   loginSchema,
@@ -276,4 +310,5 @@ module.exports = {
   customerIdParamSchema,
   updateCustomerStatusSchema,
   statsQuerySchema,
+  dashboardReportQuerySchema,
 };

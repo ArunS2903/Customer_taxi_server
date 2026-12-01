@@ -138,8 +138,11 @@ npm run seed && npm run dev    # one shell
 npm run test:integration       # another
 ```
 
-Needs `SMS_PROVIDER=mock`, because it reads the `devOtp` the server only returns
-when SMS is mocked. Creates fresh clock-keyed accounts each run, so it is safe to
+Needs the delivering provider mocked and `DEV_EXPOSE_OTP` on, because it reads
+the `devOtp` the server only returns in that case - which is the shipped local
+configuration (`SMS_PROVIDER=mock`, `OTP_PHONE_DELIVERY=sms`). Under
+`OTP_PHONE_DELIVERY=email` the code goes through the email provider instead, so
+that one has to be mocked too or there is no `devOtp` to read. Creates fresh clock-keyed accounts each run, so it is safe to
 re-run; it never deletes data. Point it elsewhere with `API_BASE_URL`.
 
 The assertions worth knowing about:
