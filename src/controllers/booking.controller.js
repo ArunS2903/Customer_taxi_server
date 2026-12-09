@@ -236,7 +236,7 @@ const verifyRazorpayPayment = asyncHandler(async (req, res) => {
   return ok(
     res,
     { booking: updated.toPublicJSON() },
-    'Payment verified and marked paid.'
+    'Payment recorded and awaiting operator confirmation.'
   );
 });
 

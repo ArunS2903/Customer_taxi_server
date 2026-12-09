@@ -110,4 +110,12 @@ router.post(
   controller.collectCash
 );
 
+/** PATCH /admin/bookings/:bookingId/payment-status - mark payment Paid or Unpaid. */
+router.patch(
+  '/:bookingId/payment-status',
+  validate(schemas.bookingIdParamSchema, 'params'),
+  validate(schemas.updatePaymentStatusSchema),
+  controller.updatePaymentStatus
+);
+
 module.exports = router;

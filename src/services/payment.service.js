@@ -229,7 +229,9 @@ async function createRazorpayOrder({ booking, customer }) {
     {
       _id: booking._id,
       customerId: customer._id,
-      paymentStatus: { $in: [PAYMENT_STATUS.PENDING, PAYMENT_STATUS.FAILED] },
+      paymentStatus: {
+        $in: [PAYMENT_STATUS.UNPAID, PAYMENT_STATUS.PENDING, PAYMENT_STATUS.FAILED],
+      },
       $or: [
         { 'payment.razorpayOrderId': null },
         { 'payment.razorpayOrderId': { $exists: false } },
@@ -356,46 +358,49 @@ async function verifyRazorpayPayment({
         'payment.razorpayOrderId': orderId,
         paymentMethod: PAYMENT_METHOD.GPAY,
         bookingStatus: { $ne: BOOKING_STATUS.CANCELLED },
-        paymentStatus: { $in: [PAYMENT_STATUS.PENDING, PAYMENT_STATUS.FAILED] },
+        paymentStatus: {
+          $in: [PAYMENT_STATUS.UNPAID, PAYMENT_STATUS.PENDING, PAYMENT_STATUS.FAILED],
+        },
       },
       {
         $set: {
-          paymentStatus: PAYMENT_STATUS.PAID,
+          // Gateway signature & capture verified; payment remains Awaiting Verification
+          // until the admin explicitly marks it Paid.
+          paymentStatus: PAYMENT_STATUS.AWAITING_VERIFICATION,
           'payment.razorpayPaymentId': paymentId,
           'payment.transactionId': paymentId,
-          // The provider confirmed a capture for this booking's exact amount,
-          // which is the only automatic route to the proof flag.
-          'payment.isTruePayment': true,
-          'payment.verifiedBy': 'gateway',
-          'payment.verifiedAt': now,
-          'payment.verifiedByAdminId': null,
-          'payment.verifiedByAdminName': 'Razorpay',
+          'payment.transactionSubmittedAt': now,
+          'payment.isTruePayment': false,
           'payment.rejectionReason': null,
         },
         $push: {
           'payment.history': {
-            status: PAYMENT_STATUS.PAID,
+            status: PAYMENT_STATUS.AWAITING_VERIFICATION,
             at: now,
             byRole: 'system',
             byName: 'Razorpay',
-            note: `Captured payment ${paymentId} verified by the provider.`,
+            note: `Captured payment ${paymentId} verified; awaiting admin Paid confirmation.`,
           },
         },
       },
       { new: true }
     );
-  } catch (error) {
-    if (error.code === 11000) {
+  } catch (err) {
+    if (err.code === 11000) {
       throw ApiError.conflict(
         'This provider transaction is already recorded against another booking.',
         'TRANSACTION_ALREADY_USED'
       );
     }
-    throw error;
+    throw err;
   }
 
   if (!updated) {
     const current = await Booking.findById(booking._id);
+    if (current?.paymentStatus === PAYMENT_STATUS.AWAITING_VERIFICATION &&
+        current.payment?.razorpayPaymentId === paymentId) {
+      return current;
+    }
     if (current?.paymentStatus === PAYMENT_STATUS.PAID &&
         current.payment?.razorpayPaymentId === paymentId) {
       return current;
@@ -406,7 +411,7 @@ async function verifyRazorpayPayment({
     );
   }
 
-  logger.info(`Razorpay captured payment ${paymentId} verified for ${updated.bookingCode}.`);
+  logger.info(`Razorpay captured payment ${paymentId} recorded for ${updated.bookingCode} - awaiting admin confirmation.`);
   return updated;
 }
 
@@ -555,15 +560,15 @@ function initialPayment({ amount, currency, currencySymbol, method, bookingCode 
     transactionSubmittedAt: null,
     history: [
       {
-        status: PAYMENT_STATUS.PENDING,
+        status: PAYMENT_STATUS.UNPAID,
         at: new Date(),
         byRole: 'customer',
         note:
           method === PAYMENT_METHOD.CASH
-            ? 'Cash on pay - to be collected when the travel is complete.'
+            ? 'Cash on pay - unpaid until marked Paid by the operator.'
             : gateway === 'upi'
-              ? `Awaiting online payment by UPI to ${payee?.vpa || 'the operator'}.`
-              : 'Awaiting online payment.',
+              ? `Unpaid - awaiting online payment by UPI to ${payee?.vpa || 'the operator'}.`
+              : 'Unpaid - awaiting online payment.',
       },
     ],
   };
@@ -652,6 +657,7 @@ async function submitReference({ booking, customer, transactionId }) {
         // Guard: only a payment that is still outstanding may be claimed.
         paymentStatus: {
           $in: [
+            PAYMENT_STATUS.UNPAID,
             PAYMENT_STATUS.PENDING,
             PAYMENT_STATUS.AWAITING_VERIFICATION,
             PAYMENT_STATUS.FAILED,
@@ -890,59 +896,83 @@ async function markCashCollected({ booking, admin, note }) {
   return updated;
 }
 
-/** Customer confirmation is allowed only for completed cash bookings. */
-async function confirmCashPaid({ booking, customer }) {
+/** Customer cannot auto-mark Cash as Paid; payment status is controlled by Admin. */
+async function confirmCashPaid({ booking }) {
   if (booking.paymentMethod !== PAYMENT_METHOD.CASH) {
     throw ApiError.badRequest(
       'This booking is not set to pay by cash on travel.',
       'PAYMENT_METHOD_NOT_CASH'
     );
   }
-  if (booking.bookingStatus !== BOOKING_STATUS.COMPLETED) {
-    throw ApiError.conflict(
-      'Cash payment can be confirmed after the travel is completed.',
-      'TRAVEL_NOT_COMPLETED'
+  throw ApiError.conflict(
+    'Payment status is controlled by the operator. The operator will mark this payment as Paid once received.',
+    'ADMIN_PAYMENT_CONTROL'
+  );
+}
+
+/**
+ * Admin-controlled payment status update: Paid or Unpaid.
+ *
+ * Once a booking is marked Paid, it cannot be reverted back to Unpaid.
+ */
+async function adminSetPaymentStatus({ booking, admin, status, note }) {
+  if (status !== PAYMENT_STATUS.PAID && status !== PAYMENT_STATUS.UNPAID) {
+    throw ApiError.badRequest(
+      'Payment status can only be set to Paid or Unpaid.',
+      'INVALID_PAYMENT_STATUS'
     );
   }
-  if (booking.paymentStatus === PAYMENT_STATUS.PAID) {
-    throw ApiError.conflict('This booking is already paid.', 'PAYMENT_ALREADY_PAID');
+
+  if (booking.paymentStatus === PAYMENT_STATUS.PAID && status === PAYMENT_STATUS.UNPAID) {
+    throw ApiError.conflict(
+      'Once a payment is marked Paid, it cannot be changed back to Unpaid.',
+      'PAYMENT_ALREADY_PAID'
+    );
+  }
+
+  if (booking.paymentStatus === status) {
+    return booking;
   }
 
   const now = new Date();
+  const adminName = admin.name || admin.username || null;
+  const isPaid = status === PAYMENT_STATUS.PAID;
+
+  const updateFields = isPaid
+    ? {
+        paymentStatus: PAYMENT_STATUS.PAID,
+        'payment.isTruePayment': true,
+        'payment.verifiedBy': booking.paymentMethod === PAYMENT_METHOD.CASH ? 'cash' : 'admin',
+        'payment.verifiedAt': now,
+        'payment.verifiedByAdminId': admin._id,
+        'payment.verifiedByAdminName': adminName,
+        'payment.rejectionReason': null,
+        ...(booking.paymentMethod === PAYMENT_METHOD.CASH ? { 'payment.collectedAt': now } : {}),
+      }
+    : {
+        paymentStatus: PAYMENT_STATUS.UNPAID,
+        'payment.isTruePayment': false,
+        'payment.verifiedBy': null,
+        'payment.verifiedAt': null,
+        'payment.verifiedByAdminId': null,
+        'payment.verifiedByAdminName': null,
+      };
+
   const updated = await Booking.findOneAndUpdate(
     {
       _id: booking._id,
-      customerId: customer._id,
-      bookingStatus: BOOKING_STATUS.COMPLETED,
-      paymentMethod: PAYMENT_METHOD.CASH,
-      paymentStatus: { $in: [PAYMENT_STATUS.PENDING, PAYMENT_STATUS.FAILED] },
+      ...(isPaid ? { paymentStatus: { $ne: PAYMENT_STATUS.PAID } } : { paymentStatus: { $ne: PAYMENT_STATUS.PAID } }),
     },
     {
-      $set: {
-        paymentStatus: PAYMENT_STATUS.PAID,
-        /**
-         * Cash is the one case where the customer's word settles the payment,
-         * and it is not an exception to the rule above so much as a different
-         * fact: there was never a transaction to verify, only a handover that
-         * both sides were present for. The admin panel can still correct it,
-         * and `verifiedBy: 'cash'` says who said so.
-         */
-        'payment.isTruePayment': true,
-        'payment.verifiedBy': 'cash',
-        'payment.collectedAt': now,
-        'payment.customerConfirmedPaidAt': now,
-        'payment.verifiedAt': now,
-        'payment.verifiedByAdminId': null,
-        'payment.verifiedByAdminName': null,
-      },
+      $set: updateFields,
       $push: {
         'payment.history': {
-          status: PAYMENT_STATUS.PAID,
+          status,
           at: now,
-          byRole: 'customer',
-          byId: customer._id.toString(),
-          byName: customer.fullName || null,
-          note: 'Customer confirmed cash paid after travel completion.',
+          byRole: 'admin',
+          byId: admin._id.toString(),
+          byName: adminName,
+          note: note || (isPaid ? 'Marked Paid by admin.' : 'Marked Unpaid by admin.'),
         },
       },
     },
@@ -951,12 +981,12 @@ async function confirmCashPaid({ booking, customer }) {
 
   if (!updated) {
     throw ApiError.conflict(
-      'This payment changed while it was being confirmed. Refresh the booking.',
-      'PAYMENT_STATE_CHANGED'
+      'This payment was already marked Paid and cannot be modified.',
+      'PAYMENT_ALREADY_PAID'
     );
   }
 
-  logger.info(`Cash payment for ${updated.bookingCode} confirmed by its customer.`);
+  logger.info(`Payment status for ${updated.bookingCode} set to ${status} by ${admin.username}`);
   return updated;
 }
 
@@ -1056,4 +1086,5 @@ module.exports = {
   reject,
   markCashCollected,
   confirmCashPaid,
+  adminSetPaymentStatus,
 };

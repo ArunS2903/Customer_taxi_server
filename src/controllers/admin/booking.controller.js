@@ -641,6 +641,50 @@ const collectCash = asyncHandler(async (req, res) => {
   return ok(res, { booking: updated.toAdminJSON() }, 'Cash recorded. Booking marked paid.');
 });
 
+// --- PATCH /admin/bookings/:bookingId/payment-status ------------------------
+
+/** Admin-controlled payment status transition: Paid or Unpaid (Paid is final). */
+const updatePaymentStatus = asyncHandler(async (req, res) => {
+  const booking = await findBookingOr404(req.params.bookingId);
+  const previous = booking.paymentStatus;
+
+  const updated = await paymentService.adminSetPaymentStatus({
+    booking,
+    admin: req.admin,
+    status: req.body.status,
+    note: req.body.note,
+  });
+
+  void activityLog.recordAudit({
+    action: AUDIT_ACTION.BOOKING_PAYMENT_VERIFIED,
+    admin: req.admin,
+    req,
+    targetType: 'booking',
+    targetId: updated._id,
+    targetLabel: updated.bookingCode,
+    changes: {
+      paymentStatus: { from: previous, to: updated.paymentStatus },
+    },
+  });
+
+  try {
+    socket.emitBookingUpdate(updated, 'booking:updated');
+  } catch {
+    // Logged in the socket service.
+  }
+
+  if (updated.paymentStatus === PAYMENT_STATUS.PAID && previous !== PAYMENT_STATUS.PAID) {
+    notificationService.notifyBooking('paymentConfirmed', updated).catch(() => {});
+    void adminNotificationService.recordBooking('paymentVerified', updated);
+  }
+
+  return ok(
+    res,
+    { booking: updated.toAdminJSON() },
+    `Payment status updated to ${updated.paymentStatus}.`,
+  );
+});
+
 // --- GET /admin/bookings/vehicle/:vehicleId/calendar ------------------------
 
 /**
@@ -731,6 +775,7 @@ module.exports = {
   verifyPayment,
   rejectPayment,
   collectCash,
+  updatePaymentStatus,
   getVehicleCalendar,
   reconcileAvailability,
 };

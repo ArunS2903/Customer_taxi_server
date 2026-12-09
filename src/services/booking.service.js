@@ -209,7 +209,7 @@ async function createHireBooking({ customer, payload, requestIp }) {
     ],
 
     paymentMethod,
-    paymentStatus: PAYMENT_STATUS.PENDING,
+    paymentStatus: PAYMENT_STATUS.UNPAID,
     payment: paymentService.initialPayment({
       amount: fareBreakdown.total,
       currency: quote.currency,

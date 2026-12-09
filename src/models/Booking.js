@@ -449,7 +449,7 @@ const bookingSchema = new mongoose.Schema(
     paymentStatus: {
       type: String,
       enum: PAYMENT_STATUS_VALUES,
-      default: PAYMENT_STATUS.PENDING,
+      default: PAYMENT_STATUS.UNPAID,
       index: true,
     },
 

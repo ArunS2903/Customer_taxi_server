@@ -81,7 +81,7 @@ test('creates a Razorpay order using the server-stored booking amount', async ()
   assert.equal(order.keyId, process.env.RAZORPAY_KEY_ID);
 });
 
-test('marks GPay paid only after the backend confirms a matching captured payment', async () => {
+test('records GPay capture as Awaiting Verification so Admin controls Paid status', async () => {
   const booking = gpayBooking();
   const paymentId = 'pay_123';
   let savedUpdate;
@@ -103,7 +103,7 @@ test('marks GPay paid only after the backend confirms a matching captured paymen
   };
   Booking.findOneAndUpdate = async (_filter, update) => {
     savedUpdate = update;
-    return { ...booking, paymentStatus: PAYMENT_STATUS.PAID };
+    return { ...booking, paymentStatus: PAYMENT_STATUS.AWAITING_VERIFICATION };
   };
 
   const result = await paymentService.verifyRazorpayPayment({
@@ -115,9 +115,10 @@ test('marks GPay paid only after the backend confirms a matching captured paymen
   });
 
   assert.equal(providerUrl, 'https://api.razorpay.com/v1/payments/pay_123');
-  assert.equal(result.paymentStatus, PAYMENT_STATUS.PAID);
-  assert.equal(savedUpdate.$set.paymentStatus, PAYMENT_STATUS.PAID);
+  assert.equal(result.paymentStatus, PAYMENT_STATUS.AWAITING_VERIFICATION);
+  assert.equal(savedUpdate.$set.paymentStatus, PAYMENT_STATUS.AWAITING_VERIFICATION);
   assert.equal(savedUpdate.$set['payment.transactionId'], paymentId);
+  assert.equal(savedUpdate.$set['payment.isTruePayment'], false);
   assert.equal(savedUpdate.$push['payment.history'].byRole, 'system');
 });
 
@@ -176,50 +177,57 @@ test('does not mark an authorized but uncaptured provider payment as paid', asyn
   assert.equal(didUpdateBooking, false);
 });
 
-test('confirms cash paid only for a completed cash booking', async () => {
+test('prevents customer cash confirmation from automatically marking Paid', async () => {
   const booking = {
     _id: 'booking-id',
     bookingCode: 'TX-000002',
     bookingStatus: BOOKING_STATUS.COMPLETED,
     paymentMethod: PAYMENT_METHOD.CASH,
-    paymentStatus: PAYMENT_STATUS.PENDING,
+    paymentStatus: PAYMENT_STATUS.UNPAID,
     payment: {},
-  };
-  let savedUpdate;
-  Booking.findOneAndUpdate = async (filter, update) => {
-    assert.equal(filter.bookingStatus, BOOKING_STATUS.COMPLETED);
-    assert.equal(filter.paymentMethod, PAYMENT_METHOD.CASH);
-    savedUpdate = update;
-    return { ...booking, paymentStatus: PAYMENT_STATUS.PAID };
-  };
-
-  const result = await paymentService.confirmCashPaid({
-    booking,
-    customer: { _id: 'customer-id', fullName: 'Customer' },
-  });
-
-  assert.equal(result.paymentStatus, PAYMENT_STATUS.PAID);
-  assert.equal(savedUpdate.$push['payment.history'].byRole, 'customer');
-});
-
-test('rejects cash confirmation before travel completion', async () => {
-  let didUpdateBooking = false;
-  Booking.findOneAndUpdate = async () => {
-    didUpdateBooking = true;
   };
 
   await assert.rejects(
     paymentService.confirmCashPaid({
-      booking: {
-        bookingStatus: BOOKING_STATUS.IN_PROGRESS,
-        paymentMethod: PAYMENT_METHOD.CASH,
-        paymentStatus: PAYMENT_STATUS.PENDING,
-      },
-      customer: { _id: 'customer-id' },
+      booking,
+      customer: { _id: 'customer-id', fullName: 'Customer' },
     }),
-    { code: 'TRAVEL_NOT_COMPLETED' }
+    { code: 'ADMIN_PAYMENT_CONTROL' }
   );
-  assert.equal(didUpdateBooking, false);
+});
+
+test('admin can mark Unpaid booking as Paid, and cannot revert Paid back to Unpaid', async () => {
+  const unpaidBooking = {
+    _id: 'booking-id',
+    bookingCode: 'TX-000003',
+    paymentMethod: PAYMENT_METHOD.CASH,
+    paymentStatus: PAYMENT_STATUS.UNPAID,
+    payment: {},
+  };
+  let savedUpdate;
+  Booking.findOneAndUpdate = async (_filter, update) => {
+    savedUpdate = update;
+    return { ...unpaidBooking, paymentStatus: PAYMENT_STATUS.PAID };
+  };
+
+  const paid = await paymentService.adminSetPaymentStatus({
+    booking: unpaidBooking,
+    admin: { _id: 'admin-id', username: 'admin', name: 'Admin' },
+    status: PAYMENT_STATUS.PAID,
+  });
+
+  assert.equal(paid.paymentStatus, PAYMENT_STATUS.PAID);
+  assert.equal(savedUpdate.$set.paymentStatus, PAYMENT_STATUS.PAID);
+  assert.equal(savedUpdate.$set['payment.isTruePayment'], true);
+
+  await assert.rejects(
+    paymentService.adminSetPaymentStatus({
+      booking: { ...unpaidBooking, paymentStatus: PAYMENT_STATUS.PAID },
+      admin: { _id: 'admin-id', username: 'admin' },
+      status: PAYMENT_STATUS.UNPAID,
+    }),
+    { code: 'PAYMENT_ALREADY_PAID' }
+  );
 });
 
 test('does not allow a new Razorpay booking through legacy reference verification', async () => {

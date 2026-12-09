@@ -125,6 +125,13 @@ const collectCashSchema = z.object({
   note: z.string().trim().max(300).optional(),
 });
 
+const updatePaymentStatusSchema = z.object({
+  status: z.enum(['Paid', 'Unpaid'], {
+    error: () => 'Payment status must be Paid or Unpaid.',
+  }),
+  note: z.string().trim().max(300).optional(),
+});
+
 /**
  * Allocating a driver.
  *
@@ -167,6 +174,7 @@ module.exports = {
   verifyPaymentSchema,
   rejectPaymentSchema,
   collectCashSchema,
+  updatePaymentStatusSchema,
   allocateDriverSchema,
   releaseDriverSchema,
   listAdminNotificationsQuerySchema,
