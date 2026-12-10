@@ -285,6 +285,24 @@ const dashboardReportQuerySchema = z
     }
   });
 
+const revenueTrendQuerySchema = z
+  .object({
+    range: z.preprocess(emptyToUndefined, z.enum(['7d', '30d', '90d', '12m']).optional()),
+    mode: z.preprocess(emptyToUndefined, z.enum(['all', 'monthly', 'date']).optional()),
+    month: z.preprocess(emptyToUndefined, monthParam.optional()),
+    from: z.preprocess(emptyToUndefined, dateParam.optional()),
+    to: z.preprocess(emptyToUndefined, dateParam.optional()),
+  })
+  .superRefine((data, ctx) => {
+    if (data.from && data.to && data.from > data.to) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['to'],
+        message: 'End date must be on or after start date.',
+      });
+    }
+  });
+
 module.exports = {
   signupSchema,
   loginSchema,
@@ -311,4 +329,5 @@ module.exports = {
   updateCustomerStatusSchema,
   statsQuerySchema,
   dashboardReportQuerySchema,
+  revenueTrendQuerySchema,
 };

@@ -461,6 +461,9 @@ const bookingSchema = new mongoose.Schema(
 
     // Null for "ride now"; a future timestamp for a scheduled pickup.
     scheduledAt: { type: Date, default: null },
+    // Stored verbatim for call-order bookings (e.g. "09:30") so the exact
+    // pickup time entered by the operator is preserved across timezones.
+    pickupTime: { type: String, trim: true, maxlength: 20, default: null },
     specialInstructions: { type: String, trim: true, maxlength: 500 },
 
     driver: { type: driverSchema, default: null },
@@ -836,6 +839,7 @@ bookingSchema.methods.toPublicJSON = function toPublicJSON() {
     paymentStatus: this.paymentStatus,
 
     scheduledAt: this.scheduledAt,
+    pickupTime: this.pickupTime || null,
     specialInstructions: this.specialInstructions || null,
 
     driver: this.driverJSON(),
@@ -916,6 +920,8 @@ bookingSchema.methods.toListJSON = function toListJSON() {
     paymentStatus: this.paymentStatus,
     paymentMethod: this.paymentMethod,
     scheduledAt: this.scheduledAt,
+    pickupTime: this.pickupTime || null,
+    source: this.source || null,
     createdAt: this.createdAt,
   };
 };

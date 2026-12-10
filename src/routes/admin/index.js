@@ -5,6 +5,7 @@ const express = require('express');
 const { adminApiLimiter } = require('../../middleware/rateLimit');
 const authRoutes = require('./auth.routes');
 const bookingRoutes = require('./booking.routes');
+const callBookingRoutes = require('./callBooking.routes');
 const dashboardRoutes = require('./dashboard.routes');
 const driverRoutes = require('./driver.routes');
 const notificationRoutes = require('./notification.routes');
@@ -28,6 +29,7 @@ router.use('/dashboard', dashboardRoutes);
 router.use('/vehicles', vehicleRoutes);
 router.use('/drivers', driverRoutes);
 router.use('/bookings', bookingRoutes);
+router.use('/call-bookings', callBookingRoutes);
 router.use('/notifications', notificationRoutes);
 // Admin Users: accounts and the invitations that create them. Super-admin
 // only, enforced inside the router so the guard travels with the routes.

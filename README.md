@@ -26,8 +26,8 @@ npm run dev              # watch mode on http://localhost:5000/api/v1
 `assertRequiredConfig()` runs before the HTTP listener opens, so a
 misconfiguration fails at boot rather than turning every request into a 500. It
 refuses to start if `MONGODB_URI` or either JWT secret is missing, if the two
-secrets are identical, or — in production only — if `SMS_PROVIDER=mock` or
-`GOOGLE_MAPS_SERVER_KEY` is empty.
+secrets are identical, or — in production only — if the configured OTP delivery
+provider is mocked or `GOOGLE_MAPS_SERVER_KEY` is empty.
 - Configure Razorpay live keys in the backend environment to enable GPay in
 production; test keys should be used in development.
 
@@ -72,10 +72,19 @@ src/
 | `notification.service` | Persist, emit over socket, attempt push, then SMS for the three events that warrant one. Never throws into the caller. |
 | `push.service` | FCM HTTP v1, implemented over `fetch` with a service-account JWT. |
 | `socket.js` | Socket.IO rooms and emit helpers. |
-| `sms.provider` / `email.provider` | One `send` function each, with a console mock and a real transport behind it. |
+| `sms.provider` / `whatsapp.provider` / `email.provider` | Provider adapters with a console mock; WhatsApp uses the Cloud API and an approved authentication template. |
 
 Adding another SMS gateway means one branch in `sms.provider.js` and one new
 value for `SMS_PROVIDER`. Nothing outside that file changes.
+
+To deliver phone OTPs through WhatsApp, configure `OTP_PHONE_DELIVERY=whatsapp`,
+`WHATSAPP_TOKEN`, and `WHATSAPP_PHONE_NUMBER_ID`. When both credentials are
+present, the provider defaults to `cloud`; set `WHATSAPP_PROVIDER=mock` for
+local testing or explicitly to `cloud` to select the live provider.
+The matching approved authentication template (default name
+`verification_code`, language `en_US`) must include a copy-code OTP button.
+Override its name or language with `WHATSAPP_OTP_TEMPLATE` or
+`WHATSAPP_OTP_LANGUAGE`. Keep the access token server-side.
 
 ## Design notes
 

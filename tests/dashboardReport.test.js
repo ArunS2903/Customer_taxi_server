@@ -7,9 +7,12 @@ process.env.JWT_ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || 'test_access_se
 process.env.JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'test_refresh_secret_value';
 process.env.MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/test';
 
-const { dashboardReportQuerySchema } = require('../src/validators/admin');
+const { dashboardReportQuerySchema, revenueTrendQuerySchema } = require('../src/validators/admin');
 const {
   resolveDateFilter,
+  resolveTrendRange,
+  buildContinuousTrendSeries,
+  computeGrowthPercent,
   buildCreatedAtMatch,
   localTimezoneOffsetString,
 } = require('../src/controllers/admin/dashboard.controller');
@@ -119,5 +122,92 @@ test.describe('resolveDateFilter', () => {
 
   test('localTimezoneOffsetString returns ±HH:MM format', () => {
     assert.match(localTimezoneOffsetString(), /^[+-]\d{2}:\d{2}$/);
+  });
+});
+
+test.describe('revenueTrendQuerySchema', () => {
+  test('accepts supported rolling ranges', () => {
+    for (const range of ['7d', '30d', '90d', '12m']) {
+      const parsed = revenueTrendQuerySchema.safeParse({ range });
+      assert.equal(parsed.success, true);
+      assert.equal(parsed.data.range, range);
+    }
+  });
+
+  test('rejects unsupported range values', () => {
+    assert.equal(revenueTrendQuerySchema.safeParse({ range: '365d' }).success, false);
+  });
+});
+
+test.describe('revenue trend series helpers', () => {
+  test('computeGrowthPercent handles growth, decline, flat, and new growth', () => {
+    assert.deepEqual(computeGrowthPercent(1200, 1000), {
+      percent: 20,
+      direction: 'up',
+      isNew: false,
+    });
+    assert.deepEqual(computeGrowthPercent(800, 1000), {
+      percent: -20,
+      direction: 'down',
+      isNew: false,
+    });
+    assert.deepEqual(computeGrowthPercent(0, 0), {
+      percent: 0,
+      direction: 'flat',
+      isNew: false,
+    });
+    assert.deepEqual(computeGrowthPercent(500, 0), {
+      percent: 100,
+      direction: 'up',
+      isNew: true,
+    });
+  });
+
+  test('resolveTrendRange resolves 7d, 30d, 90d daily and 12m monthly windows', () => {
+    const r7 = resolveTrendRange({ range: '7d' });
+    assert.equal(r7.granularity, 'daily');
+    assert.equal(r7.label, 'Last 7 days');
+
+    const r90 = resolveTrendRange({ range: '90d' });
+    assert.equal(r90.granularity, 'daily');
+    assert.equal(r90.label, 'Last 3 months');
+
+    const r12 = resolveTrendRange({ range: '12m' });
+    assert.equal(r12.granularity, 'monthly');
+    assert.equal(r12.label, 'Last 12 months');
+  });
+
+  test('buildContinuousTrendSeries zero-fills missing days and tracks upward and downward movements', () => {
+    const startDate = new Date(2026, 11, 1, 0, 0, 0, 0);
+    const endDate = new Date(2026, 11, 4, 23, 59, 59, 999);
+
+    const result = buildContinuousTrendSeries({
+      buckets: [
+        { _id: '2026-12-01', revenue: 2000, collected: 2000, totalBookings: 1, completedBookings: 1, cancelledBookings: 0 },
+        { _id: '2026-12-03', revenue: 5000, collected: 3000, totalBookings: 2, completedBookings: 2, cancelledBookings: 0 },
+        { _id: '2026-12-04', revenue: 1500, collected: 1500, totalBookings: 1, completedBookings: 1, cancelledBookings: 0 },
+      ],
+      startDate,
+      endDate,
+      granularity: 'daily',
+      previousPeriodRevenue: 6000,
+      rangeKey: 'custom',
+      label: 'Dec 1 - Dec 4',
+      comparisonLabel: 'vs prior 4 days',
+    });
+
+    assert.equal(result.series.length, 4);
+    assert.equal(result.series[1].key, '2026-12-02');
+    assert.equal(result.series[1].revenue, 0);
+    assert.equal(result.series[1].movement, 'down');
+    assert.equal(result.series[2].movement, 'up');
+    assert.equal(result.series[3].movement, 'down');
+
+    assert.equal(result.totalRevenue, 8500);
+    assert.equal(result.upPeriods, 1);
+    assert.equal(result.downPeriods, 2);
+    assert.equal(result.peakPoint.key, '2026-12-03');
+    assert.equal(result.lowPoint.key, '2026-12-02');
+    assert.equal(result.growth.direction, 'up');
   });
 });

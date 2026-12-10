@@ -77,6 +77,7 @@ const AUDIT_ACTION = {
   BOOKING_DRIVER_RELEASED: 'booking_driver_released',
   BOOKING_PAYMENT_VERIFIED: 'booking_payment_verified',
   BOOKING_PAYMENT_REJECTED: 'booking_payment_rejected',
+  CALL_BOOKING_CREATED: 'call_booking_created',
   CUSTOMER_BLOCKED: 'customer_blocked',
   CUSTOMER_UNBLOCKED: 'customer_unblocked',
 };

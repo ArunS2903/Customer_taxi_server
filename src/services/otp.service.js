@@ -7,6 +7,7 @@ const logger = require('../config/logger');
 const { sha256, randomNumericCode, randomToken } = require('../utils/password');
 const { OTP_CHANNEL } = require('../constants/domain');
 const smsProvider = require('./sms.provider');
+const whatsappProvider = require('./whatsapp.provider');
 const emailProvider = require('./email.provider');
 const emailTemplate = require('./emailTemplate.service');
 const { maskPhone, maskEmail } = require('../utils/phone');
@@ -49,16 +50,13 @@ function messageFor(purpose, code) {
  * Decides where a code is actually delivered, which is not always the thing the
  * customer typed.
  *
- * A customer signs in with their mobile number, but the code goes to the email
- * address registered against that number - that is the deployment policy
- * (OTP_PHONE_DELIVERY, see config/env.js), and it is why `destination` and the
- * delivery address are separate ideas here. The OTP row stays keyed on the
- * identifier the customer typed, because that is what they will be verified
- * against; only the transport changes.
+ * A customer signs in with their mobile number, but the code may go to the
+ * account email, SMS, or WhatsApp depending on OTP_PHONE_DELIVERY. The OTP row
+ * stays keyed on the identifier the customer typed, because that is what they
+ * will be verified against; only the transport changes.
  *
- * Throws rather than quietly texting when the policy says email and the account
- * has no address: sending the code somewhere the customer is not expecting it
- * is worse than saying so.
+ * Throws rather than quietly changing delivery channels when an email policy
+ * has no address: sending the code somewhere unexpected is worse than saying so.
  */
 function resolveDelivery({ channel, destination, deliveryEmail }) {
   if (channel === OTP_CHANNEL.EMAIL) {
@@ -67,6 +65,7 @@ function resolveDelivery({ channel, destination, deliveryEmail }) {
 
   const policy = env.otp.phoneDeliveryChannel;
   if (policy === 'sms') return { via: OTP_CHANNEL.SMS, to: destination };
+  if (policy === 'whatsapp') return { via: 'whatsapp', to: destination };
 
   const address = String(deliveryEmail || '').trim().toLowerCase();
   if (address) return { via: OTP_CHANNEL.EMAIL, to: address };
@@ -165,6 +164,12 @@ async function requestOtp({
       const result = await smsProvider.sendSms({
         to: delivery.to,
         message: messageFor(purpose, code),
+      });
+      mocked = Boolean(result.mocked);
+    } else if (delivery.via === 'whatsapp') {
+      const result = await whatsappProvider.sendWhatsApp({
+        to: delivery.to,
+        code,
       });
       mocked = Boolean(result.mocked);
     } else {

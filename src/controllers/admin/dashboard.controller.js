@@ -29,11 +29,37 @@ const {
 
 const MONTH_FORMAT = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric' });
 const SHORT_MONTH_FORMAT = new Intl.DateTimeFormat('en-US', { month: 'short', year: 'numeric' });
+const SHORT_DAY_FORMAT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
 const DAY_FORMAT = new Intl.DateTimeFormat('en-GB', {
   day: '2-digit',
   month: 'short',
   year: 'numeric',
 });
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+function endOfToday() {
+  const date = new Date();
+  date.setHours(23, 59, 59, 999);
+  return date;
+}
+
+function computeGrowthPercent(current, previous) {
+  const cur = Number(current || 0);
+  const prev = Number(previous || 0);
+  if (prev === 0 && cur === 0) {
+    return { percent: 0, direction: 'flat', isNew: false };
+  }
+  if (prev === 0 && cur > 0) {
+    return { percent: 100, direction: 'up', isNew: true };
+  }
+  const percent = Number((((cur - prev) / prev) * 100).toFixed(1));
+  return {
+    percent,
+    direction: percent > 0 ? 'up' : percent < 0 ? 'down' : 'flat',
+    isNew: false,
+  };
+}
 
 /** Midnight today, in the server's timezone - the same basis the API logs use. */
 function startOfToday() {
@@ -70,6 +96,10 @@ function parseYmd(ymd, endOfDay = false) {
   return endOfDay ? new Date(y, m - 1, d, 23, 59, 59, 999) : new Date(y, m - 1, d, 0, 0, 0, 0);
 }
 
+function formatShortDayLabel(ymd) {
+  return SHORT_DAY_FORMAT.format(parseYmd(ymd));
+}
+
 function formatDayLabel(ymd) {
   return DAY_FORMAT.format(parseYmd(ymd));
 }
@@ -77,6 +107,284 @@ function formatDayLabel(ymd) {
 function formatMonthLabel(ym) {
   const [y, m] = ym.split('-').map(Number);
   return SHORT_MONTH_FORMAT.format(new Date(y, m - 1, 1));
+}
+
+/**
+ * Resolves a revenue-trend range (`7d`, `30d`, `90d`, `12m`) or custom filter
+ * (`mode=monthly|date`) into concrete bounds, granularity, and the immediately
+ * preceding comparison period of equal span.
+ */
+function resolveTrendRange(query = {}) {
+  const explicitRange = ['7d', '30d', '90d', '12m'].includes(query.range) ? query.range : null;
+
+  if (!explicitRange && (query.mode === 'monthly' || query.mode === 'date')) {
+    const filter = resolveDateFilter(query);
+    if (filter.mode === 'monthly') {
+      const [y, m] = filter.month.split('-').map(Number);
+      const prevStart = new Date(y, m - 2, 1, 0, 0, 0, 0);
+      const prevEnd = new Date(y, m - 1, 0, 23, 59, 59, 999);
+      return {
+        rangeKey: 'custom',
+        granularity: 'daily',
+        label: filter.label,
+        comparisonLabel: `vs ${MONTH_FORMAT.format(prevStart)}`,
+        startDate: filter.startDate,
+        endDate: filter.endDate,
+        prevStartDate: prevStart,
+        prevEndDate: prevEnd,
+      };
+    }
+
+    if (filter.mode === 'date' && (filter.startDate || filter.endDate)) {
+      const end = filter.endDate || endOfToday();
+      const start =
+        filter.startDate ||
+        new Date(end.getFullYear(), end.getMonth(), end.getDate() - 29, 0, 0, 0, 0);
+      const spanDays = Math.max(
+        1,
+        Math.round((new Date(end.getFullYear(), end.getMonth(), end.getDate()) - new Date(start.getFullYear(), start.getMonth(), start.getDate())) / MS_PER_DAY) + 1
+      );
+      const granularity = spanDays > 120 ? 'monthly' : 'daily';
+      const prevEnd = new Date(start.getTime() - 1);
+      const prevStart = new Date(
+        start.getFullYear(),
+        start.getMonth(),
+        start.getDate() - spanDays,
+        0,
+        0,
+        0,
+        0
+      );
+      return {
+        rangeKey: 'custom',
+        granularity,
+        label: filter.label,
+        comparisonLabel: `vs prior ${spanDays} day${spanDays === 1 ? '' : 's'}`,
+        startDate: start,
+        endDate: end,
+        prevStartDate: prevStart,
+        prevEndDate: prevEnd,
+      };
+    }
+  }
+
+  const rangeKey = explicitRange || '30d';
+  const today = startOfToday();
+  const todayEnd = endOfToday();
+
+  if (rangeKey === '12m') {
+    const startDate = new Date(today.getFullYear(), today.getMonth() - 11, 1, 0, 0, 0, 0);
+    const endDate = new Date(today.getFullYear(), today.getMonth() + 1, 0, 23, 59, 59, 999);
+    const prevStartDate = new Date(startDate.getFullYear(), startDate.getMonth() - 12, 1, 0, 0, 0, 0);
+    const prevEndDate = new Date(startDate.getTime() - 1);
+    return {
+      rangeKey,
+      granularity: 'monthly',
+      label: 'Last 12 months',
+      comparisonLabel: 'vs prior 12 months',
+      startDate,
+      endDate,
+      prevStartDate,
+      prevEndDate,
+    };
+  }
+
+  const days = rangeKey === '7d' ? 7 : rangeKey === '90d' ? 90 : 30;
+  const startDate = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (days - 1), 0, 0, 0, 0);
+  const prevEndDate = new Date(startDate.getTime() - 1);
+  const prevStartDate = new Date(
+    startDate.getFullYear(),
+    startDate.getMonth(),
+    startDate.getDate() - days,
+    0,
+    0,
+    0,
+    0
+  );
+
+  return {
+    rangeKey,
+    granularity: 'daily',
+    label: rangeKey === '90d' ? 'Last 3 months' : rangeKey === '7d' ? 'Last 7 days' : 'Last 30 days',
+    comparisonLabel: `vs prior ${days} days`,
+    startDate,
+    endDate: todayEnd,
+    prevStartDate,
+    prevEndDate,
+  };
+}
+
+/**
+ * Fills every calendar day or month in [startDate, endDate] so zero-revenue days
+ * produce visible dips in the trend graph rather than disappearing.
+ */
+function buildContinuousTrendSeries({
+  buckets = [],
+  startDate,
+  endDate,
+  granularity = 'daily',
+  previousPeriodRevenue = 0,
+  rangeKey = '30d',
+  label = 'Last 30 days',
+  comparisonLabel = 'vs prior 30 days',
+}) {
+  const bucketMap = new Map(buckets.map((row) => [row._id, row]));
+  const rawPoints = [];
+
+  if (granularity === 'monthly') {
+    const cursor = new Date(startDate.getFullYear(), startDate.getMonth(), 1);
+    const limit = new Date(endDate.getFullYear(), endDate.getMonth(), 1);
+    let safety = 0;
+    while (cursor <= limit && safety < 60) {
+      const key = formatYm(cursor);
+      const row = bucketMap.get(key);
+      rawPoints.push({
+        key,
+        label: formatMonthLabel(key),
+        fullLabel: MONTH_FORMAT.format(cursor),
+        revenue: Math.round(row?.revenue || 0),
+        collected: Math.round(row?.collected || 0),
+        totalBookings: row?.totalBookings || 0,
+        completedBookings: row?.completedBookings || 0,
+        cancelledBookings: row?.cancelledBookings || 0,
+      });
+      cursor.setMonth(cursor.getMonth() + 1);
+      safety += 1;
+    }
+  } else {
+    const cursor = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
+    const limit = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate());
+    let safety = 0;
+    while (cursor <= limit && safety < 400) {
+      const key = formatYmd(cursor);
+      const row = bucketMap.get(key);
+      rawPoints.push({
+        key,
+        label: formatShortDayLabel(key),
+        fullLabel: formatDayLabel(key),
+        revenue: Math.round(row?.revenue || 0),
+        collected: Math.round(row?.collected || 0),
+        totalBookings: row?.totalBookings || 0,
+        completedBookings: row?.completedBookings || 0,
+        cancelledBookings: row?.cancelledBookings || 0,
+      });
+      cursor.setDate(cursor.getDate() + 1);
+      safety += 1;
+    }
+  }
+
+  let totalRevenue = 0;
+  let totalCollected = 0;
+  let totalBookings = 0;
+  let completedBookings = 0;
+  let upPeriods = 0;
+  let downPeriods = 0;
+  let peakPoint = null;
+  let lowPoint = null;
+
+  const series = rawPoints.map((point, index) => {
+    totalRevenue += point.revenue;
+    totalCollected += point.collected;
+    totalBookings += point.totalBookings;
+    completedBookings += point.completedBookings;
+
+    let changeFromPrev = 0;
+    let changePercent = null;
+    let movement = 'flat';
+
+    if (index > 0) {
+      const prev = rawPoints[index - 1];
+      changeFromPrev = point.revenue - prev.revenue;
+      if (changeFromPrev > 0) {
+        upPeriods += 1;
+        movement = 'up';
+      } else if (changeFromPrev < 0) {
+        downPeriods += 1;
+        movement = 'down';
+      }
+      changePercent = computeGrowthPercent(point.revenue, prev.revenue);
+    }
+
+    if (!peakPoint || point.revenue > peakPoint.revenue) {
+      peakPoint = { key: point.key, label: point.label, fullLabel: point.fullLabel, revenue: point.revenue };
+    }
+    if (!lowPoint || point.revenue < lowPoint.revenue) {
+      lowPoint = { key: point.key, label: point.label, fullLabel: point.fullLabel, revenue: point.revenue };
+    }
+
+    return {
+      ...point,
+      changeFromPrev,
+      changePercent,
+      movement,
+    };
+  });
+
+  const prevTotal = Math.round(previousPeriodRevenue || 0);
+  const growth = computeGrowthPercent(totalRevenue, prevTotal);
+  const averageRevenue = series.length ? Math.round(totalRevenue / series.length) : 0;
+
+  return {
+    range: rangeKey,
+    granularity,
+    label,
+    comparisonLabel,
+    totalRevenue,
+    totalCollected,
+    previousPeriodRevenue: prevTotal,
+    growth,
+    averageRevenue,
+    totalBookings,
+    completedBookings,
+    upPeriods,
+    downPeriods,
+    peakPoint,
+    lowPoint,
+    series,
+  };
+}
+
+async function fetchRevenueTrendData(trendRange, tzOffset) {
+  const format = trendRange.granularity === 'monthly' ? '%Y-%m' : '%Y-%m-%d';
+  const currentMatch = { createdAt: { $gte: trendRange.startDate, $lte: trendRange.endDate } };
+  const prevMatch = {
+    bookingStatus: BOOKING_STATUS.COMPLETED,
+    createdAt: { $gte: trendRange.prevStartDate, $lte: trendRange.prevEndDate },
+  };
+
+  const [buckets, prevRows] = await Promise.all([
+    Booking.aggregate([
+      { $match: currentMatch },
+      {
+        $group: {
+          _id: { $dateToString: { format, date: '$createdAt', timezone: tzOffset } },
+          totalBookings: { $sum: 1 },
+          completedBookings: { $sum: { $cond: [COMPLETED_COND, 1, 0] } },
+          cancelledBookings: { $sum: { $cond: [CANCELLED_COND, 1, 0] } },
+          revenue: { $sum: { $cond: [COMPLETED_COND, FARE_EXPR, 0] } },
+          collected: {
+            $sum: { $cond: [PAID_COND, { $ifNull: ['$payment.amount', '$estimatedFare'] }, 0] },
+          },
+        },
+      },
+      { $sort: { _id: 1 } },
+    ]),
+    Booking.aggregate([
+      { $match: prevMatch },
+      { $group: { _id: null, total: { $sum: FARE_EXPR } } },
+    ]),
+  ]);
+
+  return buildContinuousTrendSeries({
+    buckets,
+    startDate: trendRange.startDate,
+    endDate: trendRange.endDate,
+    granularity: trendRange.granularity,
+    previousPeriodRevenue: prevRows[0]?.total || 0,
+    rangeKey: trendRange.rangeKey,
+    label: trendRange.label,
+    comparisonLabel: trendRange.comparisonLabel,
+  });
 }
 
 /**
@@ -375,6 +683,12 @@ const summary = asyncHandler(async (req, res) => {
   const todayStart = startOfToday();
   const monthStart = new Date(todayStart);
   monthStart.setDate(1);
+  const prevMonthStart = new Date(monthStart.getFullYear(), monthStart.getMonth() - 1, 1);
+  const prevMonthEnd = new Date(monthStart.getTime() - 1);
+
+  const defaultTrendRange = resolveTrendRange(
+    filter.mode === 'all' ? { range: '30d' } : req.query
+  );
 
   // Rolling windows for the activity figures, as distinct from `monthStart`
   // above, which is the calendar month the revenue card reports on.
@@ -384,6 +698,8 @@ const summary = asyncHandler(async (req, res) => {
   const [
     metrics,
     thisMonthRevenueRows,
+    prevMonthRevenueRows,
+    revenueTrend,
     bookingsToday,
     customerTotal,
     customersToday,
@@ -405,6 +721,18 @@ const summary = asyncHandler(async (req, res) => {
       },
       { $group: { _id: null, total: { $sum: FARE_EXPR } } },
     ]),
+
+    Booking.aggregate([
+      {
+        $match: {
+          bookingStatus: BOOKING_STATUS.COMPLETED,
+          createdAt: { $gte: prevMonthStart, $lte: prevMonthEnd },
+        },
+      },
+      { $group: { _id: null, total: { $sum: FARE_EXPR } } },
+    ]),
+
+    fetchRevenueTrendData(defaultTrendRange, tzOffset),
 
     Booking.countDocuments({ createdAt: { $gte: todayStart } }),
 
@@ -454,6 +782,8 @@ const summary = asyncHandler(async (req, res) => {
   };
 
   const thisMonthTotal = Math.round(thisMonthRevenueRows[0]?.total || 0);
+  const prevMonthTotal = Math.round(prevMonthRevenueRows[0]?.total || 0);
+  const monthGrowth = computeGrowthPercent(thisMonthTotal, prevMonthTotal);
   const currencySymbol = recentBookings[0]?.fareBreakdown?.currencySymbol || '₹';
 
   return ok(
@@ -472,6 +802,8 @@ const summary = asyncHandler(async (req, res) => {
       revenue: {
         total: metrics.revenue.total,
         thisMonth: thisMonthTotal,
+        previousMonth: prevMonthTotal,
+        monthGrowth,
         completedBookings: metrics.revenue.completedBookings,
         averageFare: metrics.revenue.averageFare,
         currencySymbol,
@@ -525,10 +857,25 @@ const summary = asyncHandler(async (req, res) => {
       },
 
       reportBreakdown: metrics.breakdown,
+      revenueTrend,
       recentBookings: recentBookings.map((booking) => booking.toListJSON()),
     },
     'OK'
   );
+});
+
+/**
+ * GET /admin/dashboard/revenue-trend
+ *
+ * Returns a continuous time series (zero-filled for quiet days/months) plus
+ * period-over-period growth/decline comparisons for the Dashboard Revenue Graph.
+ */
+const revenueTrend = asyncHandler(async (req, res) => {
+  const tzOffset = localTimezoneOffsetString();
+  const trendRange = resolveTrendRange(req.query);
+  const trend = await fetchRevenueTrendData(trendRange, tzOffset);
+
+  return ok(res, trend, 'OK');
 });
 
 const revenueReport = asyncHandler(async (req, res) => {
@@ -612,8 +959,12 @@ const revenueReport = asyncHandler(async (req, res) => {
 
 module.exports = {
   summary,
+  revenueTrend,
   revenueReport,
   resolveDateFilter,
+  resolveTrendRange,
+  buildContinuousTrendSeries,
+  computeGrowthPercent,
   buildCreatedAtMatch,
   localTimezoneOffsetString,
 };

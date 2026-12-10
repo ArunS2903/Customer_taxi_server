@@ -60,6 +60,18 @@ const env = {
     twilioFromNumber: process.env.TWILIO_FROM_NUMBER || '',
   },
 
+  whatsapp: {
+    provider: (
+      process.env.WHATSAPP_PROVIDER ||
+      (process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID ? 'cloud' : 'mock')
+    ).toLowerCase(),
+    accessToken: process.env.WHATSAPP_TOKEN || '',
+    phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
+    apiVersion: process.env.WHATSAPP_API_VERSION || 'v25.0',
+    otpTemplate: process.env.WHATSAPP_OTP_TEMPLATE || 'verification_code',
+    otpLanguage: process.env.WHATSAPP_OTP_LANGUAGE || 'en_US',
+  },
+
   email: {
     provider: (process.env.EMAIL_PROVIDER || 'mock').toLowerCase(),
     smtpHost: process.env.SMTP_HOST || '',
@@ -88,8 +100,9 @@ const env = {
      * number, and the code is emailed to the address registered against it.
      * That removes the SMS gateway from the sign-in path entirely, which is
      * why this exists - an OTP that cannot be delivered is an account that
-     * cannot be entered. `sms` restores the original behaviour, and `auto`
-     * tries email first and falls back to SMS when the account has no address.
+     * cannot be entered. `sms` restores the original behaviour, `auto` tries
+     * email first and falls back to SMS, and `whatsapp` uses an authentication
+     * template.
      */
     phoneDeliveryChannel: (process.env.OTP_PHONE_DELIVERY || 'email').toLowerCase(),
     length: int(process.env.OTP_LENGTH, 6),
@@ -290,8 +303,11 @@ function assertRequiredConfig() {
   }
 
   if (env.isProduction) {
-    if (env.sms.provider === 'mock') {
+    if (env.sms.provider === 'mock' && env.otp.phoneDeliveryChannel !== 'whatsapp') {
       throw new Error('SMS_PROVIDER=mock is not allowed in production - OTPs would never be delivered.');
+    }
+    if (env.otp.phoneDeliveryChannel === 'whatsapp' && env.whatsapp.provider === 'mock') {
+      throw new Error('WHATSAPP_PROVIDER=mock is not allowed in production when OTP_PHONE_DELIVERY=whatsapp.');
     }
     if (!env.maps.serverKey) {
       throw new Error('GOOGLE_MAPS_SERVER_KEY is required in production - fares must not rely on the straight-line estimator.');
@@ -313,21 +329,26 @@ function assertRequiredConfig() {
 /** Human readable report of optional integrations that are running on mocks. */
 function configWarnings() {
   const warnings = [];
+  const mockedOtpChannels = [
+    env.email.provider === 'mock' ? 'email' : null,
+    ['sms', 'auto'].includes(env.otp.phoneDeliveryChannel) && env.sms.provider === 'mock'
+      ? 'SMS'
+      : null,
+    env.otp.phoneDeliveryChannel === 'whatsapp' && env.whatsapp.provider === 'mock'
+      ? 'WhatsApp'
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' and ');
 
   /**
    * Said first, and in these words, because it is the one line that explains
    * every "why did no SMS arrive" question this configuration produces. The
    * answer is that nothing was sent and the code is in the response.
    */
-  if (env.otp.discloseDevCode && (env.sms.provider === 'mock' || env.email.provider === 'mock')) {
-    const mockedChannels = [
-      env.sms.provider === 'mock' ? 'SMS' : null,
-      env.email.provider === 'mock' ? 'email' : null,
-    ]
-      .filter(Boolean)
-      .join(' and ');
+  if (env.otp.discloseDevCode && mockedOtpChannels) {
     warnings.push(
-      `DEVELOPMENT OTP MODE - ${mockedChannels} delivery is mocked, so no message of any kind is sent. ` +
+      `DEVELOPMENT OTP MODE - ${mockedOtpChannels} delivery is mocked, so those codes are not sent. ` +
         'Each code is logged above and returned to the client as "devOtp", which the app shows in its ' +
         'Developer Mode banner. Expiry, the resend cooldown and the attempt cap are all still enforced, ' +
         'and verification still happens on this server. Set DEV_EXPOSE_OTP=false to stop returning the code.'
@@ -338,11 +359,13 @@ function configWarnings() {
     // Worded against OTP_PHONE_DELIVERY, because under the `email` policy no
     // sign-in code goes near this provider and saying otherwise sends anyone
     // debugging a missing code to the console instead of the inbox it is in.
-    warnings.push(
+    const warning =
       env.otp.phoneDeliveryChannel === 'email'
         ? 'SMS_PROVIDER=mock - booking and status texts are logged to the console, not sent. Sign-in codes are unaffected: OTP_PHONE_DELIVERY=email routes them over SMTP.'
-        : 'SMS_PROVIDER=mock - OTP codes are logged to the console, not texted.'
-    );
+        : env.otp.phoneDeliveryChannel === 'whatsapp'
+        ? 'SMS_PROVIDER=mock - booking and status texts are logged to the console, not sent. Phone OTPs are routed through WhatsApp.'
+        : 'SMS_PROVIDER=mock - OTP codes are logged to the console, not texted.';
+    warnings.push(warning);
   }
   if (env.email.provider === 'mock') {
     warnings.push('EMAIL_PROVIDER=mock - verification emails are logged to the console, not sent.');
@@ -371,12 +394,24 @@ function configWarnings() {
       );
     }
   }
-  if (!['email', 'sms', 'auto'].includes(env.otp.phoneDeliveryChannel)) {
+  if (!['email', 'sms', 'auto', 'whatsapp'].includes(env.otp.phoneDeliveryChannel)) {
     warnings.push(
-      `OTP_PHONE_DELIVERY="${env.otp.phoneDeliveryChannel}" is not one of email, sms or auto - falling back to email.`
+      `OTP_PHONE_DELIVERY="${env.otp.phoneDeliveryChannel}" is not one of email, sms, auto or whatsapp - falling back to email.`
     );
   }
-  if (env.otp.phoneDeliveryChannel !== 'sms' && env.email.provider === 'mock') {
+  if (env.otp.phoneDeliveryChannel === 'whatsapp' && env.whatsapp.provider === 'mock') {
+    warnings.push('WHATSAPP_PROVIDER=mock - WhatsApp OTPs are logged to the console, not sent.');
+  }
+  if (
+    env.otp.phoneDeliveryChannel === 'whatsapp' &&
+    env.whatsapp.provider === 'cloud' &&
+    !(env.whatsapp.accessToken && env.whatsapp.phoneNumberId)
+  ) {
+    warnings.push(
+      'OTP_PHONE_DELIVERY=whatsapp requires WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID - WhatsApp OTP delivery will fail.'
+    );
+  }
+  if (['email', 'auto'].includes(env.otp.phoneDeliveryChannel) && env.email.provider === 'mock') {
     warnings.push(
       'OTP_PHONE_DELIVERY routes sign-in codes to email, but EMAIL_PROVIDER=mock - codes are only logged. Set EMAIL_PROVIDER=smtp.'
     );
