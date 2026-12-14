@@ -7,7 +7,7 @@
  * Set before the first require: config/env.js reads process.env once, at
  * module load.
  */
-process.env.APP_NAME = 'PP Travels & Cab';
+process.env.APP_NAME = 'PP Track';
 process.env.EMAIL_SENDER_NAME = 'PP Travels Service';
 process.env.SMTP_USER = 'arunsivalingam29@gmail.com';
 process.env.EMAIL_FROM = 'PP Travels Service <arunsivalingam29@gmail.com>';
@@ -81,7 +81,7 @@ describe('status-change SMS', () => {
     const message = smsTemplates.statusChanged(
       booking({ bookingStatus: BOOKING_STATUS.IN_PROGRESS })
     );
-    assert.match(message, /PP Travels & Cab/);
+    assert.match(message, /PP Track/);
   });
 
   test('a completed booking says what is still owed, or thanks them', () => {
@@ -167,7 +167,7 @@ describe('the one-time code email', () => {
       purpose: 'login',
       minutes: 5,
     });
-    assert.equal(subject, '428193 is your PP Travels & Cab code');
+    assert.equal(subject, '428193 is your PP Track code');
   });
 
   test('carries the code, the brand and the expiry in the body', () => {
@@ -179,7 +179,7 @@ describe('the one-time code email', () => {
     });
 
     assert.match(html, /428193/);
-    assert.match(html, /PP Travels &amp; Cab/);
+    assert.match(html, /PP Track/);
     assert.match(html, /5 minutes/);
     // The masked number, so a customer can tell which account it is for.
     assert.match(html, /\+91/);
@@ -218,7 +218,7 @@ describe('the one-time code email', () => {
   test('the plain-text fallback says the same thing', () => {
     const text = emailTemplate.otpText({ code: '428193', purpose: 'login', minutes: 5 });
     assert.match(text, /428193/);
-    assert.match(text, /PP Travels & Cab/);
+    assert.match(text, /PP Track/);
     assert.match(text, /sign-in code/);
     assert.match(text, /Do not share it/);
   });

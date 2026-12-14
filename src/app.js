@@ -64,7 +64,8 @@ function createApp() {
   );
 
   /**
-   * Locally stored vehicle photos, when STORAGE_PROVIDER=local.
+   * Legacy locally stored vehicle photos. New uploads use MongoDB by default,
+   * but old local URLs remain usable after switching providers.
    *
    * Mounted before the rate limiter, because a page showing five photos would
    * otherwise spend five of the caller's request budget on static files.
@@ -74,7 +75,7 @@ function createApp() {
    * server wrote are in there, with random names, so there is nothing to
    * enumerate - but a static mount inside an API deserves the belt and braces.
    */
-  if (env.storage.provider === 'local') {
+  if (['local', 'database'].includes(env.storage.provider)) {
     app.use(
       `/${env.storage.localDir}`,
       /**

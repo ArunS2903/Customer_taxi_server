@@ -11,7 +11,7 @@ const { env } = require('../config/env');
  * most of what survives. The same constraint rules out flexbox, CSS gradients
  * on text, and web fonts.
  *
- * The brand gradient from the PP Travels & Cab logo - orange through red and
+ * The brand gradient from the PP Track logo - orange through red and
  * pink into purple - is applied with `background-image` and backed by a solid
  * `background-color`, so a client that drops the gradient still shows the
  * right brand colour behind white text instead of white-on-white.

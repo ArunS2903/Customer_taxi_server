@@ -230,7 +230,7 @@ const VEHICLES = [
  * than one that is visibly unset.
  */
 const BUSINESS_CONTACT = {
-  businessName: process.env.APP_NAME || 'PP Travels & Cab',
+  businessName: process.env.APP_NAME || 'PP Track',
   adminContactName: 'PP Travels Service',
   adminPhone: process.env.SEED_SUPPORT_PHONE || '+919000000000',
   adminEmail: process.env.SEED_SUPPORT_EMAIL || 'arunsivalingam29@gmail.com',

@@ -3,10 +3,12 @@
 const crypto = require('crypto');
 const fs = require('fs/promises');
 const path = require('path');
+const mongoose = require('mongoose');
 
 const { env } = require('../config/env');
 const logger = require('../config/logger');
 const ApiError = require('../utils/ApiError');
+const VehicleImageAsset = require('../models/VehicleImageAsset');
 const {
   ALLOWED_IMAGE_MIME_TYPES,
   IMAGE_EXTENSION_BY_MIME,
@@ -15,6 +17,7 @@ const {
 /**
  * Image storage, switchable by STORAGE_PROVIDER.
  *
+ *   database   - stores image bytes in MongoDB, served by the public API.
  *   local      - writes under backend/<STORAGE_LOCAL_DIR>, served over HTTP by
  *                this server. Development only; files vanish on a container
  *                redeploy and are not shared between instances.
@@ -25,7 +28,7 @@ const {
  * speaks SMTP directly: one endpoint is not worth a dependency, and the
  * signature is four lines of crypto.
  *
- * Both providers return the same shape, so the controller never branches:
+ * All providers return the same shape, so the controller never branches:
  *   { url, storageKey, provider, width, height, bytes, format }
  */
 
@@ -206,6 +209,22 @@ async function uploadToLocal(buffer, mime, { req, folder } = {}) {
   };
 }
 
+async function uploadToDatabase(buffer, mime) {
+  const asset = await VehicleImageAsset.create({ data: buffer, contentType: mime });
+  const url = `${env.apiPrefix}/public/vehicle-images/${asset._id}`;
+  const { width, height } = readDimensions(buffer, mime);
+
+  return {
+    url,
+    storageKey: asset._id.toString(),
+    provider: 'database',
+    width,
+    height,
+    bytes: buffer.length,
+    format: IMAGE_EXTENSION_BY_MIME[mime] || null,
+  };
+}
+
 async function deleteFromLocal(storageKey) {
   if (!storageKey) return false;
 
@@ -225,6 +244,12 @@ async function deleteFromLocal(storageKey) {
     logger.warn(`Could not delete ${storageKey}: ${err.message}`);
     return false;
   }
+}
+
+async function deleteFromDatabase(storageKey) {
+  if (!storageKey || !mongoose.isValidObjectId(storageKey)) return false;
+  const result = await VehicleImageAsset.deleteOne({ _id: storageKey });
+  return result.deletedCount > 0;
 }
 
 /**
@@ -341,33 +366,35 @@ async function uploadImage(buffer, declaredMime, options = {}) {
   }
 
   switch (env.storage.provider) {
+    case 'database':
+      return uploadToDatabase(buffer, mime);
     case 'cloudinary':
       return uploadToCloudinary(buffer, mime, options);
     case 'local':
       return uploadToLocal(buffer, mime, options);
     default:
       throw ApiError.internal(
-        `Unknown STORAGE_PROVIDER "${env.storage.provider}". Use "local" or "cloudinary".`,
+        `Unknown STORAGE_PROVIDER "${env.storage.provider}". Use "database", "local" or "cloudinary".`,
         'STORAGE_NOT_CONFIGURED'
       );
   }
 }
 
 /**
- * Best-effort deletion. Never throws: a stored file that outlives its database
- * row is waste, not a failure the admin should see as an error.
+ * Best-effort deletion. Never throws: an image asset that outlives its vehicle
+ * reference is waste, not a failure the admin should see as an error.
  */
 async function deleteImage(image) {
   if (!image?.storageKey) return false;
 
   // Delete through the provider that wrote it, not the one configured now -
-  // a deployment that moved from local to Cloudinary still has old local files.
+  // a deployment that moved providers still has older image assets to clean up.
   const provider = image.provider || env.storage.provider;
 
   try {
-    return provider === 'cloudinary'
-      ? await deleteFromCloudinary(image.storageKey)
-      : await deleteFromLocal(image.storageKey);
+    if (provider === 'database') return await deleteFromDatabase(image.storageKey);
+    if (provider === 'cloudinary') return await deleteFromCloudinary(image.storageKey);
+    return await deleteFromLocal(image.storageKey);
   } catch (err) {
     logger.warn(`Image delete failed for ${image.storageKey}: ${err.message}`);
     return false;

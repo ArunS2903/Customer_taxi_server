@@ -23,10 +23,9 @@ const { MAX_IMAGES_PER_VEHICLE, AVAILABILITY_STATUS } = require('../../constants
  * it stops a single 9-photo post, while this controller compares the upload
  * against what the vehicle already has and so stops five posts of two.
  *
- * Uploads are transactional-ish by hand: files go to storage first, then the
- * document is saved, and if the save fails the just-uploaded files are deleted
- * again. Without that an admin whose save failed validation would leave orphans
- * in Cloudinary on every retry.
+ * Uploads are transactional-ish by hand: image assets are stored first, then
+ * the vehicle document is saved, and if the save fails the new assets are
+ * deleted again.
  */
 
 /** The effective per-vehicle cap. */
@@ -305,7 +304,7 @@ const createVehicle = asyncHandler(async (req, res) => {
     await vehicle.populate('vehicleTypeId', 'name code');
     return created(res, { vehicle: vehicle.toAdminJSON() }, 'Vehicle created.');
   } catch (err) {
-    // The document did not save, so the files have nothing pointing at them.
+    // The document did not save, so the image assets have nothing pointing at them.
     if (stored.length) await storage.deleteImages(stored);
     throw err;
   }

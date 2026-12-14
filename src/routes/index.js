@@ -24,6 +24,7 @@ const router = express.Router();
 router.get('/public/health', publicController.health);
 router.get('/public/app-config', publicController.getAppConfig);
 router.get('/public/business-contact', publicController.getBusinessContact);
+router.get('/public/vehicle-images/:imageId', publicController.getVehicleImage);
 
 // --- Authentication ---------------------------------------------------------
 

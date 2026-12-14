@@ -9,7 +9,7 @@
  * these tests would silently exercise the Razorpay path instead.
  */
 process.env.UPI_PAYEE_VPA = 'arun4315d29-2@okhdfcbank';
-process.env.UPI_PAYEE_NAME = 'PP Travels & Cab';
+process.env.UPI_PAYEE_NAME = 'PP Track';
 process.env.RAZORPAY_KEY_ID = '';
 process.env.RAZORPAY_KEY_SECRET = '';
 
@@ -44,7 +44,7 @@ function upiBooking(overrides = {}) {
       currencySymbol: '₹',
       gateway: 'upi',
       payeeVpa: 'arun4315d29-2@okhdfcbank',
-      payeeName: 'PP Travels & Cab',
+      payeeName: 'PP Track',
       isTruePayment: false,
     },
     ...overrides,
@@ -66,7 +66,7 @@ describe('online payment availability', () => {
   test('the payee is reported for the app to display', () => {
     assert.deepEqual(paymentService.upiPayee(), {
       vpa: 'arun4315d29-2@okhdfcbank',
-      name: 'PP Travels & Cab',
+      name: 'PP Track',
     });
   });
 });
@@ -79,7 +79,7 @@ describe('the UPI intent', () => {
     const params = new URLSearchParams(intent.intentUrl.split('?')[1]);
 
     assert.equal(params.get('pa'), 'arun4315d29-2@okhdfcbank');
-    assert.equal(params.get('pn'), 'PP Travels & Cab');
+    assert.equal(params.get('pn'), 'PP Track');
     // Two decimals: UPI rejects anything else.
     assert.equal(params.get('am'), '3200.00');
     assert.equal(params.get('cu'), 'INR');

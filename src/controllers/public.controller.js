@@ -4,6 +4,7 @@ const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/ApiError');
 const { ok } = require('../utils/ApiResponse');
 const { env } = require('../config/env');
+const mongoose = require('mongoose');
 const {
   CANCELLATION_REASONS,
   PAYMENT_METHOD,
@@ -14,7 +15,29 @@ const {
   HIRE_LIMITS,
 } = require('../constants/domain');
 const BusinessContact = require('../models/BusinessContact');
+const VehicleImageAsset = require('../models/VehicleImageAsset');
 const paymentService = require('../services/payment.service');
+
+/** GET /public/vehicle-images/:imageId - serves an image stored in MongoDB. */
+const getVehicleImage = asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.imageId)) {
+    throw ApiError.notFound('Vehicle image not found.', 'IMAGE_NOT_FOUND');
+  }
+
+  const image = await VehicleImageAsset.findById(req.params.imageId).select('+data');
+  if (!image) {
+    throw ApiError.notFound('Vehicle image not found.', 'IMAGE_NOT_FOUND');
+  }
+
+  res.set({
+    'Content-Type': image.contentType,
+    'Content-Length': image.data.length,
+    'Cache-Control': 'public, max-age=31536000, immutable',
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  return res.send(image.data);
+});
 
 /**
  * GET /public/business-contact
@@ -151,4 +174,4 @@ const health = asyncHandler(async (req, res) => {
   });
 });
 
-module.exports = { getBusinessContact, getAppConfig, health };
+module.exports = { getBusinessContact, getAppConfig, getVehicleImage, health };

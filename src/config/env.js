@@ -35,7 +35,7 @@ const env = {
    * GET /public/app-config rather than hardcoding it.
    */
   brand: {
-    appName: process.env.APP_NAME || 'PP Travels & Cab',
+    appName: process.env.APP_NAME || 'PP Track',
     // The From display name on every outbound email.
     emailSenderName: process.env.EMAIL_SENDER_NAME || 'PP Travels Service',
     supportUrl: process.env.BRAND_SUPPORT_URL || '',
@@ -223,9 +223,9 @@ const env = {
   },
 
   storage: {
-    // 'local' writes to backend/uploads and serves it over HTTP; 'cloudinary'
-    // uploads and stores only the returned secure URL.
-    provider: (process.env.STORAGE_PROVIDER || 'local').toLowerCase(),
+    // 'database' stores image bytes in MongoDB; legacy local and Cloudinary
+    // providers remain available for existing deployments.
+    provider: (process.env.STORAGE_PROVIDER || 'database').toLowerCase(),
     maxImagesPerVehicle: int(process.env.VEHICLE_MAX_IMAGES, 5),
     maxImageBytes: int(process.env.VEHICLE_MAX_IMAGE_BYTES, 5 * 1024 * 1024),
     localDir: process.env.STORAGE_LOCAL_DIR || 'uploads',
@@ -433,7 +433,7 @@ function configWarnings() {
   }
   if (env.storage.provider === 'local') {
     warnings.push(
-      `STORAGE_PROVIDER=local - vehicle images are written to backend/${env.storage.localDir} and served from this server. Use cloudinary for deployment.`
+      `STORAGE_PROVIDER=local - vehicle images are written to backend/${env.storage.localDir} and served from this server. Use database or cloudinary for deployment.`
     );
   }
   return warnings;
