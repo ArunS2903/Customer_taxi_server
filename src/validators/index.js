@@ -83,14 +83,15 @@ const placeInput = z.object({
 
 /**
  * Registration accepts a phone, an email, or both, but needs at least one.
- * A password is always required so the customer can sign in without an OTP.
+ * A password is required for email-only signups; mobile+OTP signups may omit
+ * it and sign in with one-time codes (and optionally set a password later).
  */
 const registerSchema = z
   .object({
     fullName: fullNameInput,
     phone: phoneInput.optional(),
     email: emailInput.optional(),
-    password: passwordInput,
+    password: passwordInput.optional(),
     confirmPassword: z.string().optional(),
     // Issued by POST /auth/verify-otp. Required when the deployment verifies
     // the identifier before allowing the account to be created.
@@ -101,6 +102,10 @@ const registerSchema = z
   .refine((data) => data.phone || data.email, {
     message: 'Enter a mobile number or an email address.',
     path: ['phone'],
+  })
+  .refine((data) => data.phone || data.password, {
+    message: 'Password is required.',
+    path: ['password'],
   })
   .refine((data) => !data.confirmPassword || data.confirmPassword === data.password, {
     message: 'Passwords do not match.',

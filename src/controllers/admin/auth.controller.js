@@ -129,7 +129,7 @@ function readRefreshToken(req) {
 // --- POST /admin/auth/signup ------------------------------------------------
 
 const signup = asyncHandler(async (req, res) => {
-  const { name, username, email, password } = req.body;
+  const { name, username, email, phone, password } = req.body;
 
   if (!(await isSignupOpen())) {
     throw ApiError.forbidden(
@@ -177,6 +177,9 @@ const signup = asyncHandler(async (req, res) => {
     // Unverified retry: refresh the details and send a new code.
     byEmail.name = name;
     byEmail.username = username;
+    // Only when given: a retry that omits the number must not wipe one the
+    // first attempt supplied.
+    if (phone) byEmail.phone = phone;
     byEmail.passwordHash = passwordHash;
     byEmail.status = ADMIN_STATUS.PENDING;
     byEmail.failedLoginAttempts = 0;
@@ -188,6 +191,7 @@ const signup = asyncHandler(async (req, res) => {
       name,
       username,
       email,
+      phone: phone || null,
       passwordHash,
       // Role is decided at verification time, never taken from the request.
       role: ADMIN_ROLE.ADMIN,

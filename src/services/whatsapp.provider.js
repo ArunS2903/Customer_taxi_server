@@ -57,13 +57,22 @@ async function sendViaCloud({ to, code }) {
   );
 
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const errorCode = payload?.error?.code;
-    throw new Error(
-      `WhatsApp Cloud API rejected the message (HTTP ${response.status}` +
-        `${errorCode ? `, error ${errorCode}` : ''}).`
-    );
-  }
+ if (!response.ok) {
+  const error = payload?.error || {};
+
+  logger.error('WhatsApp Cloud API error', {
+    httpStatus: response.status,
+    errorCode: error.code,
+    errorSubcode: error.error_subcode,
+    errorMessage: error.message,
+    errorDetails: error.error_data?.details,
+    fbtraceId: error.fbtrace_id,
+  });
+
+  throw new Error(
+    `WhatsApp Cloud API rejected the message (HTTP ${response.status}, error ${error.code || 'unknown'}).`
+  );
+}
 
   return {
     mocked: false,

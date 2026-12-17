@@ -63,15 +63,12 @@ async function assertVehicleTypeExists(vehicleTypeId) {
  * one fails. A half-uploaded set would otherwise be charged for and never
  * referenced.
  */
-async function uploadAll(files, req) {
+async function uploadAll(files) {
   const stored = [];
 
   try {
     for (const file of files) {
-      const result = await storage.uploadImage(file.buffer, file.mimetype, {
-        req,
-        folder: env.storage.provider === 'cloudinary' ? env.storage.cloudinary.folder : 'vehicles',
-      });
+      const result = await storage.uploadImage(file.buffer, file.mimetype);
       stored.push(result);
     }
     return stored;
@@ -266,7 +263,7 @@ const createVehicle = asyncHandler(async (req, res) => {
     );
   }
 
-  const stored = files.length ? await uploadAll(files, req) : [];
+  const stored = files.length ? await uploadAll(files) : [];
 
   try {
     const vehicle = await Vehicle.create({
@@ -479,7 +476,7 @@ const addImages = asyncHandler(async (req, res) => {
     );
   }
 
-  const stored = await uploadAll(files, req);
+  const stored = await uploadAll(files);
 
   try {
     const startOrder = vehicle.images.length;

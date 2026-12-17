@@ -66,3 +66,19 @@ test('required vehicle numbers distinguish missing values from invalid numbers',
     'Year must be a number.'
   );
 });
+
+test('registerSchema allows passwordless mobile registration and requires password for email-only registration', () => {
+  const mobileOnly = validators.registerSchema.safeParse({
+    fullName: 'Arun Kumar',
+    phone: '+919876543210',
+    verificationToken: 'token-123456',
+  });
+  assert.equal(mobileOnly.success, true);
+
+  const emailOnlyWithoutPassword = validators.registerSchema.safeParse({
+    fullName: 'Arun Kumar',
+    email: 'arun@example.com',
+  });
+  assert.equal(emailOnlyWithoutPassword.success, false);
+  assert.equal(messageFor(emailOnlyWithoutPassword, 'password'), 'Password is required.');
+});

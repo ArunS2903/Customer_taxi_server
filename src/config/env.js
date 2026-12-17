@@ -68,7 +68,7 @@ const env = {
     accessToken: process.env.WHATSAPP_TOKEN || '',
     phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
     apiVersion: process.env.WHATSAPP_API_VERSION || 'v25.0',
-    otpTemplate: process.env.WHATSAPP_OTP_TEMPLATE || 'verification_code',
+    otpTemplate: process.env.WHATSAPP_OTP_TEMPLATE || 'jaspers_market_order_confirmation_v1',
     otpLanguage: process.env.WHATSAPP_OTP_LANGUAGE || 'en_US',
   },
 
@@ -223,9 +223,8 @@ const env = {
   },
 
   storage: {
-    // 'database' stores image bytes in MongoDB; legacy local and Cloudinary
-    // providers remain available for existing deployments.
-    provider: (process.env.STORAGE_PROVIDER || 'database').toLowerCase(),
+    // Vehicle uploads always store image bytes in MongoDB.
+    provider: 'database',
     maxImagesPerVehicle: int(process.env.VEHICLE_MAX_IMAGES, 5),
     maxImageBytes: int(process.env.VEHICLE_MAX_IMAGE_BYTES, 5 * 1024 * 1024),
     localDir: process.env.STORAGE_LOCAL_DIR || 'uploads',
@@ -319,9 +318,6 @@ function assertRequiredConfig() {
     }
     if (!env.corsOrigins.length) {
       throw new Error('CORS_ORIGINS must list the admin web origin in production - an open CORS policy exposes the admin API to any site.');
-    }
-    if (env.storage.provider === 'cloudinary' && !env.storage.cloudinary.apiSecret) {
-      throw new Error('STORAGE_PROVIDER=cloudinary requires CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET.');
     }
   }
 }
@@ -429,11 +425,6 @@ function configWarnings() {
   ) {
     warnings.push(
       'OTP_PHONE_DELIVERY=email makes SMTP the only sign-in path, but SMTP_HOST / SMTP_USER / SMTP_PASSWORD are not all set - every login will fail. SMTP_PASSWORD must be a Google App Password.'
-    );
-  }
-  if (env.storage.provider === 'local') {
-    warnings.push(
-      `STORAGE_PROVIDER=local - vehicle images are written to backend/${env.storage.localDir} and served from this server. Use database or cloudinary for deployment.`
     );
   }
   return warnings;

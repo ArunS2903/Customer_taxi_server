@@ -8,6 +8,8 @@ const { ok } = require('../utils/ApiResponse');
 const { normalizePhone } = require('../utils/phone');
 const { hashPassword, verifyPassword } = require('../utils/password');
 const { OTP_PURPOSE, CUSTOMER_STATUS } = require('../constants/domain');
+const { ACTIVITY_ACTION } = require('../constants/admin');
+const activityLog = require('../services/activityLog.service');
 const otpService = require('../services/otp.service');
 const tokenService = require('../services/token.service');
 const bookingService = require('../services/booking.service');
@@ -100,6 +102,15 @@ const updateMe = asyncHandler(async (req, res) => {
   await customer.save();
   logger.info(`Profile updated for ${customer._id}: ${changes.join(', ')}`);
 
+  // What changed, never the new values: a name is harmless, but the same log
+  // row would otherwise carry a changed phone number and email address.
+  void activityLog.record({
+    action: ACTIVITY_ACTION.PROFILE_UPDATED,
+    customer,
+    req,
+    metadata: { changed: changes },
+  });
+
   return ok(res, { customer: customer.toPublicJSON() }, `Updated your ${changes.join(' and ')}.`);
 });
 
@@ -129,6 +140,13 @@ const changePassword = asyncHandler(async (req, res) => {
 
   logger.info(`Password changed for ${customer._id}`);
   notificationService.notifyAccount('passwordChanged', customer).catch(() => {});
+
+  void activityLog.record({
+    action: ACTIVITY_ACTION.PASSWORD_CHANGED,
+    customer,
+    req,
+    metadata: { otherDevicesSignedOut: true },
+  });
 
   // The caller's own token was just invalidated, so hand back a new session.
   const session = await tokenService.issueSession(customer, {

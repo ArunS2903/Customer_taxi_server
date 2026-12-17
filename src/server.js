@@ -7,7 +7,6 @@ const logger = require('./config/logger');
 const { connectDatabase, disconnectDatabase } = require('./config/db');
 const { createApp } = require('./app');
 const { initSocket } = require('./services/socket');
-const storage = require('./services/storage.service');
 
 // Importing the models before syncIndexes() runs in connectDatabase() is what
 // registers them with the connection, so the indexes actually get built.
@@ -40,11 +39,6 @@ async function start() {
   }
 
   await connectDatabase();
-
-  // Creates backend/<STORAGE_LOCAL_DIR> when STORAGE_PROVIDER=local, so the
-  // first image upload does not fail on a missing directory.
-  const uploadRoot = await storage.ensureLocalDirectory();
-  if (uploadRoot) logger.info(`Local image storage: ${uploadRoot}`);
 
   const app = createApp();
   server = http.createServer(app);

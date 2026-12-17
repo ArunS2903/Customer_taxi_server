@@ -12,11 +12,13 @@ const {
   PAYMENT_METHOD,
   PAYMENT_STATUS,
 } = require('../constants/domain');
+const { ACTIVITY_ACTION } = require('../constants/admin');
 const bookingService = require('../services/booking.service');
 const hireService = require('../services/hire.service');
 const paymentService = require('../services/payment.service');
 const notificationService = require('../services/notification.service');
 const adminNotificationService = require('../services/adminNotification.service');
+const activityLog = require('../services/activityLog.service');
 const socket = require('../services/socket');
 
 // --- POST /bookings/quote ---------------------------------------------------
@@ -88,8 +90,22 @@ const createBooking = asyncHandler(async (req, res) => {
   };
 
   if (deduplicated) {
+    // Not logged: the customer made one booking, and a retry of the same
+    // request is the network repeating itself, not a second action.
     return ok(res, body, 'This booking was already created.');
   }
+
+  void activityLog.record({
+    action: ACTIVITY_ACTION.BOOKING_CREATED,
+    customer: req.customer,
+    req,
+    metadata: {
+      bookingCode: booking.bookingCode,
+      vehicle: booking.vehicle?.name || null,
+      paymentMethod: booking.paymentMethod,
+      fare: booking.estimatedFare ?? null,
+    },
+  });
 
   return created(res, body, `Booking ${booking.bookingCode} confirmed.`);
 });
@@ -353,6 +369,18 @@ const cancelBooking = asyncHandler(async (req, res) => {
     customer: req.customer,
     reason: req.body.reason,
     remarks: req.body.remarks,
+  });
+
+  void activityLog.record({
+    action: ACTIVITY_ACTION.BOOKING_CANCELLED,
+    customer: req.customer,
+    req,
+    metadata: {
+      bookingCode: updated.bookingCode,
+      reason: req.body.reason || null,
+      fee: updated.cancellation?.fee || 0,
+      feeWaived: Boolean(updated.cancellation?.feeWaived),
+    },
   });
 
   return ok(

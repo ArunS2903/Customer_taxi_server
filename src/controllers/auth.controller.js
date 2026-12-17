@@ -246,13 +246,13 @@ const register = asyncHandler(async (req, res) => {
     phoneVerified = true;
   }
 
-  const passwordHash = await hashPassword(password);
+  const passwordHash = password ? await hashPassword(password) : undefined;
 
   const customer = await Customer.create({
     fullName,
     phone,
     email,
-    passwordHash,
+    ...(passwordHash ? { passwordHash } : {}),
     phoneVerified,
     emailVerified: false,
     lastLoginAt: new Date(),

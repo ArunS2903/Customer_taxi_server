@@ -5,7 +5,9 @@ const {
   ADMIN_ROLE_VALUES,
   ADMIN_STATUS_VALUES,
   ACTIVITY_ACTION_VALUES,
+  AUDIT_ACTION_VALUES,
 } = require('../constants/admin');
+const { CUSTOMER_STATUS_VALUES } = require('../constants/domain');
 const { checkAdminPassword, MAX_LENGTH } = require('../utils/adminPasswordPolicy');
 
 /**
@@ -63,6 +65,24 @@ const passwordInput = z
     }
   });
 
+/**
+ * A mobile number in E.164.
+ *
+ * Normalised here rather than in the controller so the panel, the sign-up form
+ * and the API all reject the same strings: spaces, dashes and brackets are
+ * stripped, because that is how a number is pasted out of a phone's contact
+ * list, but a missing country code is an error rather than a guess - guessing
+ * one would quietly store an unreachable number.
+ */
+const phoneInput = z
+  .string()
+  .trim()
+  .transform((value) => value.replace(/[\s()-]/g, ''))
+  .refine(
+    (value) => /^\+[1-9]\d{7,14}$/.test(value),
+    'Mobile number must include the country code, for example +919876543210.'
+  );
+
 const otpCodeInput = z
   .string({ error: 'Enter the code we emailed you.' })
   .trim()
@@ -83,6 +103,9 @@ const signupSchema = z.object({
   name: nameInput,
   username: usernameInput,
   email: emailInput,
+  // Optional: an account is usable without one, and demanding a mobile number
+  // to create one would block a colleague who only has a desk phone.
+  phone: phoneInput.optional(),
   password: passwordInput,
 });
 
@@ -159,6 +182,17 @@ const updateAdminStatusSchema = z.object({
   }),
 });
 
+/**
+ * Setting or clearing an admin's contact number.
+ *
+ * `null` clears it, which is why the field is nullable rather than merely
+ * optional: an absent key and an explicit null have to mean different things,
+ * or there would be no way to remove a number that was entered by mistake.
+ */
+const updateAdminContactSchema = z.object({
+  phone: phoneInput.nullable(),
+});
+
 const updateAdminRoleSchema = z.object({
   role: z.enum(ADMIN_ROLE_VALUES, {
     error: () => `Role must be one of: ${ADMIN_ROLE_VALUES.join(', ')}.`,
@@ -226,10 +260,30 @@ const listActivityQuerySchema = z.object({
 
 const listCustomersQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
-  status: z.string().trim().max(40).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(20),
+  status: z.enum(CUSTOMER_STATUS_VALUES).optional(),
   search: z.string().trim().max(160).optional(),
-  sortBy: z.enum(['createdAt', 'fullName', 'lastLoginAt']).default('createdAt'),
+
+  /**
+   * "Signed in within the last N days", which is what the Active Logs page
+   * means by an active customer. Separate from `status`, because the two
+   * answer different questions - `status=active` is "not blocked", while this
+   * is "actually using the app" - and the page shows both at once.
+   */
+  activeWithin: z.coerce.number().int().min(1).max(365).optional(),
+
+  /** `true` keeps only accounts that have never signed in. */
+  neverLoggedIn: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
+
+  from: dateInput.optional(),
+  to: dateInput.optional(),
+
+  sortBy: z
+    .enum(['createdAt', 'fullName', 'lastLoginAt', 'loginCount'])
+    .default('createdAt'),
   sortDir: z.enum(['asc', 'desc']).default('desc'),
 });
 
@@ -249,6 +303,25 @@ const updateCustomerStatusSchema = z.object({
 const statsQuerySchema = z.object({
   // How many days the activity chart covers.
   days: z.coerce.number().int().min(1).max(365).default(30),
+});
+
+/**
+ * The admin audit trail behind Admin Users. Super-admin only, so it is
+ * validated here but mounted on the user router, which carries that guard.
+ */
+const listAuditQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+  action: z.enum(AUDIT_ACTION_VALUES).optional(),
+  adminId: objectId.optional(),
+  from: dateInput.optional(),
+  to: dateInput.optional(),
+  search: z.string().trim().max(160).optional(),
+});
+
+/** One customer's own activity, for the detail panel. */
+const customerActivityQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(20),
 });
 
 const emptyToUndefined = (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value);
@@ -317,6 +390,7 @@ module.exports = {
   adminIdParamSchema,
   updateAdminStatusSchema,
   updateAdminRoleSchema,
+  updateAdminContactSchema,
 
   createInviteSchema,
   listInvitesQuerySchema,
@@ -328,6 +402,8 @@ module.exports = {
   customerIdParamSchema,
   updateCustomerStatusSchema,
   statsQuerySchema,
+  listAuditQuerySchema,
+  customerActivityQuerySchema,
   dashboardReportQuerySchema,
   revenueTrendQuerySchema,
 };

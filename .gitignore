@@ -4,5 +4,5 @@ node_modules/
 *.log
 coverage/
 
-# Locally stored vehicle photos (STORAGE_PROVIDER=local). Never commit these.
+# Legacy locally stored vehicle photos. Never commit these.
 uploads/

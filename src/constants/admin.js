@@ -63,6 +63,7 @@ const AUDIT_ACTION = {
   ADMIN_BLOCKED: 'admin_blocked',
   ADMIN_UNBLOCKED: 'admin_unblocked',
   ADMIN_ROLE_CHANGED: 'admin_role_changed',
+  ADMIN_CONTACT_CHANGED: 'admin_contact_changed',
   ADMIN_DELETED: 'admin_deleted',
   VEHICLE_CREATED: 'vehicle_created',
   VEHICLE_UPDATED: 'vehicle_updated',

@@ -14,7 +14,7 @@ const {
  *
  * Files are buffered in memory rather than written to disk first, because
  * services/storage.service.js needs the bytes anyway (to verify the magic
- * number and to hand them to Cloudinary), and a temp file would mean cleaning
+ * number and store them in MongoDB), and a temp file would mean cleaning
  * up after every failed validation.
  *
  * The limits here are the outer wall: multer refuses an oversized or

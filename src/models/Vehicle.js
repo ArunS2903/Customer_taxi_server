@@ -38,7 +38,7 @@ const vehicleImageSchema = new mongoose.Schema(
      * from the array would orphan the file in storage forever.
      */
     storageKey: { type: String, trim: true, default: null },
-    provider: { type: String, trim: true, default: 'local' },
+    provider: { type: String, trim: true, default: 'database' },
 
     // Exactly one image per vehicle carries isPrimary; enforced in the
     // pre-validate hook below rather than left to call sites to remember.

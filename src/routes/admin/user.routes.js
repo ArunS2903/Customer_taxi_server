@@ -2,6 +2,7 @@
 
 const express = require('express');
 const controller = require('../../controllers/admin/user.controller');
+const activityController = require('../../controllers/admin/activity.controller');
 const { validate } = require('../../middleware/validate');
 const { requireAdmin, requireSuperAdmin } = require('../../middleware/adminAuth');
 const schemas = require('../../validators/admin');
@@ -11,13 +12,39 @@ const schemas = require('../../validators/admin');
  *
  * The guard is applied once, to the whole router, rather than per route: a
  * route added later inherits it, which is the failure mode worth designing
- * for. The ordering below matters as well - `/invites` is declared before
- * `/:adminId`, or Express would read "invites" as an admin id and the param
- * validator would reject it with a confusing message about object ids.
+ * for. The ordering below matters as well - `/stats`, `/audit` and `/invites`
+ * are declared before `/:adminId`, or Express would read "audit" as an admin
+ * id and the param validator would reject it with a confusing message about
+ * object ids.
  */
 const router = express.Router();
 
 router.use(requireAdmin, requireSuperAdmin);
+
+// --- Audit trail and summary -------------------------------------------------
+
+/**
+ * GET /admin/users/stats - the counts above the Accounts table.
+ *
+ * Separate from the list's own `counts` because the strip answers questions
+ * the list cannot: how many admins have never signed in, how many are locked
+ * out by failed attempts, and how the roles are split. Those are properties of
+ * the whole collection, not of a filtered page.
+ */
+router.get('/stats', activityController.adminUserStats);
+
+/**
+ * GET /admin/users/audit - who did what in the panel.
+ *
+ * Declared here, on the super-admin router, rather than beside the customer
+ * activity log: an ordinary admin works with customer data, but a record of
+ * their colleagues' actions is a different kind of access.
+ */
+router.get(
+  '/audit',
+  validate(schemas.listAuditQuerySchema, 'query'),
+  activityController.listAudit
+);
 
 // --- Invitations ------------------------------------------------------------
 
@@ -63,6 +90,19 @@ router.patch(
   validate(schemas.adminIdParamSchema, 'params'),
   validate(schemas.updateAdminRoleSchema),
   controller.updateAdminRole
+);
+
+/**
+ * PATCH /admin/users/:adminId/contact - set or clear the mobile number.
+ *
+ * Allowed on one's own account, unlike status and role: a contact number is
+ * not a privilege, so there is no `assertNotSelf` behind this one.
+ */
+router.patch(
+  '/:adminId/contact',
+  validate(schemas.adminIdParamSchema, 'params'),
+  validate(schemas.updateAdminContactSchema),
+  controller.updateAdminContact
 );
 
 /** DELETE /admin/users/:adminId - remove an account entirely. */

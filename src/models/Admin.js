@@ -42,6 +42,22 @@ const adminSchema = new mongoose.Schema(
       match: [/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/, 'Email address is not valid.'],
     },
 
+    /**
+     * A contact number for the person, not a credential.
+     *
+     * Optional, and no index: an admin signs in with a username or an email
+     * address, never with this, so two colleagues sharing an office landline
+     * is not a conflict worth refusing. Stored in E.164 like the customer's,
+     * so the two collections can be read by one person without translating
+     * between formats.
+     */
+    phone: {
+      type: String,
+      trim: true,
+      default: null,
+      match: [/^\+[1-9]\d{7,14}$/, 'Mobile number must include the country code, e.g. +919876543210.'],
+    },
+
     // `select: false` keeps the hash out of every ordinary query result; the
     // login controller asks for it explicitly with .select('+passwordHash').
     passwordHash: { type: String, required: true, select: false },
@@ -110,6 +126,7 @@ adminSchema.methods.toPublicJSON = function toPublicJSON() {
     name: this.name,
     username: this.username,
     email: this.email,
+    phone: this.phone || null,
     role: this.role,
     status: this.status,
     isEmailVerified: this.isEmailVerified,

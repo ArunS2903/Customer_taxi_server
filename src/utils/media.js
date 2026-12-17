@@ -7,8 +7,8 @@ const { env } = require('../config/env');
  *
  * The problem this exists to fix
  * -----------------------------
- * With `STORAGE_PROVIDER=local`, an uploaded photo's URL used to be built from
- * the *uploading request's* host. An admin working at `http://localhost:5000`
+ * An older locally stored photo's URL used to be built from the *uploading
+ * request's* host. An admin working at `http://localhost:5000`
  * therefore wrote `http://localhost:5000/uploads/vehicles/ab12.jpg` into
  * MongoDB — and `localhost` on an Android emulator is the emulator, not the
  * developer's machine. The mobile app then asked itself for the photo, got
@@ -16,7 +16,7 @@ const { env } = require('../config/env');
  * forever. The photo was never missing; it was unreachable, which looks
  * identical to the customer and very different to whoever has to fix it.
  *
- * So a locally stored photo is serialised as a **root-relative path** and each
+ * So an older locally stored photo is serialised as a **root-relative path** and each
  * client resolves it against the API origin it is already talking to. A client
  * that can reach the API can by definition reach a path on the same origin,
  * which is the property the absolute URL threw away.

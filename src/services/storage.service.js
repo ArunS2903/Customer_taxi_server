@@ -15,20 +15,13 @@ const {
 } = require('../constants/vehicle');
 
 /**
- * Image storage, switchable by STORAGE_PROVIDER.
+ * Vehicle image storage.
  *
- *   database   - stores image bytes in MongoDB, served by the public API.
- *   local      - writes under backend/<STORAGE_LOCAL_DIR>, served over HTTP by
- *                this server. Development only; files vanish on a container
- *                redeploy and are not shared between instances.
- *   cloudinary - uploads and keeps only the returned secure URL in MongoDB.
+ * New uploads are stored in MongoDB and served by the public API. The
+ * provider-specific deletion helpers remain for cleaning up images uploaded
+ * by older deployments.
  *
- * Cloudinary is called over its plain REST API with a signed request rather
- * than through the `cloudinary` package, for the same reason email.provider.js
- * speaks SMTP directly: one endpoint is not worth a dependency, and the
- * signature is four lines of crypto.
- *
- * All providers return the same shape, so the controller never branches:
+ * The controller receives the same shape for every uploaded image:
  *   { url, storageKey, provider, width, height, bytes, format }
  */
 
@@ -153,60 +146,9 @@ function readDimensions(buffer, mime) {
   return { width: null, height: null };
 }
 
-/** `vehicles/<id>/<random>.<ext>` - unguessable, so one URL does not leak the rest. */
-function buildObjectName(mime, { folder = 'vehicles' } = {}) {
-  const extension = IMAGE_EXTENSION_BY_MIME[mime] || 'jpg';
-  const random = crypto.randomBytes(16).toString('hex');
-  return `${folder}/${random}.${extension}`;
-}
-
 /** Absolute path of the local upload root, resolved once. */
 function localRoot() {
   return path.resolve(__dirname, '..', '..', env.storage.localDir);
-}
-
-/**
- * Builds the public URL for a locally stored file.
- *
- * STORAGE_PUBLIC_BASE_URL wins when set. Otherwise the URL is derived from the
- * incoming request, which keeps development working on localhost, a LAN IP and
- * an ngrok tunnel without reconfiguration.
- */
-/**
- * The stored reference for a locally saved file.
- *
- * Root-relative unless `STORAGE_PUBLIC_BASE_URL` names an absolute base, and
- * deliberately *not* built from the uploading request's host. That is the bug
- * this replaced: an admin uploading at `http://localhost:5000` wrote that host
- * into MongoDB, and `localhost` on a phone is the phone. See utils/media.js for
- * the whole story.
- *
- * `req` is still accepted so call sites need not change, and is now unused.
- */
-function localUrlFor(objectName) {
-  const base = String(env.storage.publicBaseUrl || '').replace(/\/+$/, '');
-  const mount = String(env.storage.localDir || 'uploads').replace(/^\/+|\/+$/g, '');
-  return `${base}/${mount}/${objectName}`;
-}
-
-async function uploadToLocal(buffer, mime, { req, folder } = {}) {
-  const objectName = buildObjectName(mime, { folder });
-  const target = path.join(localRoot(), objectName);
-
-  await fs.mkdir(path.dirname(target), { recursive: true });
-  await fs.writeFile(target, buffer);
-
-  const { width, height } = readDimensions(buffer, mime);
-
-  return {
-    url: localUrlFor(objectName),
-    storageKey: objectName,
-    provider: 'local',
-    width,
-    height,
-    bytes: buffer.length,
-    format: IMAGE_EXTENSION_BY_MIME[mime] || null,
-  };
 }
 
 async function uploadToDatabase(buffer, mime) {
@@ -266,57 +208,6 @@ function cloudinarySignature(params, apiSecret) {
   return crypto.createHash('sha1').update(`${canonical}${apiSecret}`).digest('hex');
 }
 
-async function uploadToCloudinary(buffer, mime, { folder } = {}) {
-  const { cloudName, apiKey, apiSecret } = env.storage.cloudinary;
-
-  if (!cloudName || !apiKey || !apiSecret) {
-    throw ApiError.internal(
-      'STORAGE_PROVIDER is cloudinary but CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET are not all set.',
-      'STORAGE_NOT_CONFIGURED'
-    );
-  }
-
-  const timestamp = Math.floor(Date.now() / 1000);
-  const targetFolder = folder || env.storage.cloudinary.folder;
-  const signature = cloudinarySignature({ folder: targetFolder, timestamp }, apiSecret);
-
-  const form = new FormData();
-  form.append('file', new Blob([buffer], { type: mime }));
-  form.append('api_key', apiKey);
-  form.append('timestamp', String(timestamp));
-  form.append('folder', targetFolder);
-  form.append('signature', signature);
-
-  const response = await fetch(`https://api.cloudinary.com/v1_1/${cloudName}/image/upload`, {
-    method: 'POST',
-    body: form,
-    // Without this a hung upload would hold the admin's request open.
-    signal: AbortSignal.timeout(30000),
-  });
-
-  const payload = await response.json().catch(() => ({}));
-
-  if (!response.ok) {
-    logger.error(
-      `Cloudinary upload failed (${response.status}): ${payload?.error?.message || 'no detail'}`
-    );
-    throw ApiError.internal(
-      'The image could not be uploaded to the storage provider. Please try again.',
-      'IMAGE_UPLOAD_FAILED'
-    );
-  }
-
-  return {
-    url: payload.secure_url,
-    storageKey: payload.public_id,
-    provider: 'cloudinary',
-    width: payload.width ?? null,
-    height: payload.height ?? null,
-    bytes: payload.bytes ?? buffer.length,
-    format: payload.format ?? null,
-  };
-}
-
 async function deleteFromCloudinary(storageKey) {
   if (!storageKey) return false;
 
@@ -353,7 +244,7 @@ async function deleteFromCloudinary(storageKey) {
  * controller is responsible for the per-vehicle count limit, which this does
  * not know about.
  */
-async function uploadImage(buffer, declaredMime, options = {}) {
+async function uploadImage(buffer, declaredMime) {
   const mime = assertRealImage(buffer, declaredMime);
 
   if (buffer.length > env.storage.maxImageBytes) {
@@ -365,19 +256,7 @@ async function uploadImage(buffer, declaredMime, options = {}) {
     );
   }
 
-  switch (env.storage.provider) {
-    case 'database':
-      return uploadToDatabase(buffer, mime);
-    case 'cloudinary':
-      return uploadToCloudinary(buffer, mime, options);
-    case 'local':
-      return uploadToLocal(buffer, mime, options);
-    default:
-      throw ApiError.internal(
-        `Unknown STORAGE_PROVIDER "${env.storage.provider}". Use "database", "local" or "cloudinary".`,
-        'STORAGE_NOT_CONFIGURED'
-      );
-  }
+  return uploadToDatabase(buffer, mime);
 }
 
 /**
@@ -407,19 +286,10 @@ async function deleteImages(images = []) {
   return results.filter(Boolean).length;
 }
 
-/** Ensures the local upload directory exists. Called once at startup. */
-async function ensureLocalDirectory() {
-  if (env.storage.provider !== 'local') return null;
-  const root = localRoot();
-  await fs.mkdir(path.join(root, 'vehicles'), { recursive: true });
-  return root;
-}
-
 module.exports = {
   uploadImage,
   deleteImage,
   deleteImages,
-  ensureLocalDirectory,
   localRoot,
   assertRealImage,
   readDimensions,

@@ -232,6 +232,57 @@ const updateAdminRole = asyncHandler(async (req, res) => {
   return ok(res, { admin: admin.toPublicJSON() }, `Role changed to ${role}.`);
 });
 
+// --- PATCH /admin/users/:adminId/contact ------------------------------------
+
+/**
+ * Set or clear an admin's mobile number.
+ *
+ * Unlike status and role, this is allowed on one's own account: a contact
+ * number is not a privilege, and the usual reason to reach for this page is to
+ * add your own. Recorded in the audit trail all the same - a changed contact
+ * number is how a colleague would be reached about a booking, so who changed
+ * it is worth knowing.
+ *
+ * The number is not verified. Nothing is sent to it, and no login path uses
+ * it; treating it as proven would be the mistake, so the panel calls it a
+ * contact number rather than implying otherwise.
+ */
+const updateAdminContact = asyncHandler(async (req, res) => {
+  const { phone } = req.body;
+
+  const admin = await Admin.findById(req.params.adminId);
+  if (!admin) throw ApiError.notFound('No such admin account.', 'ADMIN_NOT_FOUND');
+
+  const previous = admin.phone || null;
+  if (previous === phone) {
+    throw ApiError.conflict(
+      phone ? 'That is already the number on this account.' : 'That account has no number to clear.',
+      'ADMIN_CONTACT_UNCHANGED'
+    );
+  }
+
+  admin.phone = phone;
+  await admin.save();
+
+  void activityLog.recordAudit({
+    action: AUDIT_ACTION.ADMIN_CONTACT_CHANGED,
+    admin: req.admin,
+    req,
+    targetType: 'admin',
+    targetId: admin._id,
+    targetLabel: admin.username,
+    changes: { phone: { from: previous || 'none', to: phone || 'none' } },
+  });
+
+  logger.info(`Admin ${admin.username}: mobile number changed by ${req.admin.username}`);
+
+  return ok(
+    res,
+    { admin: admin.toPublicJSON() },
+    phone ? `Mobile number saved for ${admin.username}.` : `Mobile number removed from ${admin.username}.`
+  );
+});
+
 // --- DELETE /admin/users/:adminId -------------------------------------------
 
 const deleteAdmin = asyncHandler(async (req, res) => {
@@ -521,6 +572,7 @@ module.exports = {
   listAdmins,
   updateAdminStatus,
   updateAdminRole,
+  updateAdminContact,
   deleteAdmin,
   createInvite,
   listInvites,

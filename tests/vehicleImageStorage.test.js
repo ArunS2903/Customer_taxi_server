@@ -9,6 +9,7 @@ process.env.JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || 'test_refresh
 process.env.MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/test';
 
 const mongoose = require('mongoose');
+const { env } = require('../src/config/env');
 const VehicleImageAsset = require('../src/models/VehicleImageAsset');
 const storage = require('../src/services/storage.service');
 const publicController = require('../src/controllers/public.controller');
@@ -25,9 +26,11 @@ function pngFixture() {
 
 test('database image storage writes bytes to Mongo and returns a public API URL', async () => {
   const originalCreate = VehicleImageAsset.create;
+  const originalProvider = env.storage.provider;
   const id = new mongoose.Types.ObjectId();
   const data = pngFixture();
 
+  env.storage.provider = 'local';
   VehicleImageAsset.create = async (document) => {
     assert.deepEqual(document.data, data);
     assert.equal(document.contentType, 'image/png');
@@ -43,6 +46,7 @@ test('database image storage writes bytes to Mongo and returns a public API URL'
     assert.equal(stored.bytes, data.length);
   } finally {
     VehicleImageAsset.create = originalCreate;
+    env.storage.provider = originalProvider;
   }
 });
 
