@@ -128,17 +128,18 @@ router.post(
 
 // --- Bookings ---------------------------------------------------------------
 
+/**
+ * Quotes are read-only and available while a customer reviews a booking.
+ * Creating the booking itself remains protected below.
+ */
+router.post(
+  '/bookings/quote',
+  validate(schemas.hireQuoteSchema),
+  bookingController.quoteHire
+);
+
 const bookingRouter = express.Router();
 bookingRouter.use(requireAuth);
-
-/**
- * What a hire would cost, before committing to it. Declared before the
- * /:bookingId routes so "quote" is not read as an id.
- *
- * Not rate-limited with `bookingLimiter`: it creates nothing, and a date picker
- * legitimately asks several times while the customer moves the dates around.
- */
-bookingRouter.post('/quote', validate(schemas.hireQuoteSchema), bookingController.quoteHire);
 
 bookingRouter.post(
   '/',

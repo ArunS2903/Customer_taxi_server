@@ -451,6 +451,11 @@ async function main() {
   check('availability returns the taken days', Array.isArray(availability.body?.data?.takenDays), availability.body);
 
   const quotePeriod = period(2, 3);
+  const guestQuote = await call('POST', '/bookings/quote', {
+    body: { vehicleId: car.id, ...quotePeriod },
+  });
+  check('a guest can review a booking quote', guestQuote.status === 200, guestQuote.body);
+
   const hireQuote = await call('POST', '/bookings/quote', {
     token,
     body: { vehicleId: car.id, ...quotePeriod },
@@ -472,6 +477,11 @@ async function main() {
   check('a backwards period is rejected', backwards.status === 400, backwards.status);
 
   section('Booking creation');
+  const guestBooking = await call('POST', '/bookings', {
+    body: { vehicleId: car.id, ...quotePeriod },
+  });
+  check('booking creation still requires sign-in', guestBooking.status === 401, guestBooking.body);
+
   const liePeriod = period(2, 3);
   const clientLie = await call('POST', '/bookings', {
     token,
