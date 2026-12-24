@@ -161,13 +161,31 @@ describe('the sender address', () => {
 });
 
 describe('the one-time code email', () => {
-  test('leads with the code in the subject, so it is readable from a lock screen', () => {
+  /**
+   * The subject used to open with the bare code, for lock-screen readability.
+   * It was moved behind the brand name because a subject starting with six
+   * digits is a phishing shape Gmail scores on, and a code that lands in Spam
+   * raises no notification at all - which costs more than the ten characters
+   * it now sits behind. It is still well inside a notification preview.
+   */
+  test('names the sender before the code, and keeps the code readable early', () => {
     const { subject } = emailTemplate.otpEmail({
       code: '428193',
       purpose: 'login',
       minutes: 5,
     });
-    assert.equal(subject, '428193 is your PP Track code');
+
+    assert.equal(subject, 'PP Track: 428193 is your sign-in code');
+    assert.ok(!/^\d/.test(subject), 'a subject may not open with a digit');
+    assert.ok(subject.indexOf('428193') < 15, 'the code must stay early enough to preview');
+  });
+
+  test('names the code for what it is, per purpose', () => {
+    const subjectFor = (purpose) =>
+      emailTemplate.otpEmail({ code: '428193', purpose, minutes: 5 }).subject;
+
+    assert.match(subjectFor('register'), /verification code$/);
+    assert.match(subjectFor('reset_password'), /password reset code$/);
   });
 
   test('carries the code, the brand and the expiry in the body', () => {

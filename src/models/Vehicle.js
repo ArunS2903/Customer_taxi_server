@@ -163,7 +163,7 @@ vehicleSchema.index({ name: 'text', brand: 'text', model: 'text', registrationNu
  *   2. exactly one isPrimary, when there is at least one image
  *   3. sortOrder is a dense 0..n-1 sequence in array order
  */
-vehicleSchema.pre('validate', function normalise(next) {
+vehicleSchema.pre('validate', function normalise() {
   if (this.registrationNumber) {
     this.registrationNumber = String(this.registrationNumber)
       .toUpperCase()
@@ -188,7 +188,9 @@ vehicleSchema.pre('validate', function normalise(next) {
         'images',
         `A vehicle can have at most ${MAX_IMAGES_PER_VEHICLE} photos.`
       );
-      return next();
+      // Already invalid: ordering and cover-image repair below would only be
+      // tidying a document that is not going to be saved.
+      return;
     }
 
     this.images.sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
@@ -214,8 +216,6 @@ vehicleSchema.pre('validate', function normalise(next) {
       image.sortOrder = index;
     });
   }
-
-  next();
 });
 
 /**

@@ -121,11 +121,15 @@ customerSchema.statics.recordLogin = function recordLogin(customerId) {
   );
 };
 
-customerSchema.pre('validate', function requireOneIdentifier(next) {
+/**
+ * Takes no `next`: Mongoose 9 dropped the callback from document middleware,
+ * and a hook that asks for one is handed `undefined` and throws on the way to
+ * every save. A synchronous hook that simply returns is what both 8 and 9 run.
+ */
+customerSchema.pre('validate', function requireOneIdentifier() {
   if (!this.phone && !this.email) {
     this.invalidate('phone', 'A customer needs either a mobile number or an email address.');
   }
-  next();
 });
 
 /** Shape sent to the mobile client. Never includes passwordHash or devices. */

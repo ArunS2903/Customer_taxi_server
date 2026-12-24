@@ -77,10 +77,33 @@ src/
 Adding another SMS gateway means one branch in `sms.provider.js` and one new
 value for `SMS_PROVIDER`. Nothing outside that file changes.
 
-To deliver phone OTPs through WhatsApp, configure `OTP_PHONE_DELIVERY=whatsapp`,
-`WHATSAPP_TOKEN`, and `WHATSAPP_PHONE_NUMBER_ID`. When both credentials are
-present, the provider defaults to `cloud`; set `WHATSAPP_PROVIDER=mock` for
-local testing or explicitly to `cloud` to select the live provider.
+`OTP_PHONE_DELIVERY` decides where a code goes when the customer typed a mobile
+number. It takes one channel, or a comma-separated preference order:
+
+| Value | Where the code goes |
+|---|---|
+| `whatsapp,email` | WhatsApp, falling back to the account email if WhatsApp refuses it. |
+| `whatsapp` | WhatsApp only. |
+| `email` | The account email only. |
+| `sms` | SMS only. |
+| `auto` | Email, then SMS. |
+
+With a chain, `otp.service` tries each entry in turn and keeps the first a
+provider accepts; the code is minted once and survives the fallback, and the
+response's `deliveryChannel` tells the client which transport actually took it
+so the customer is not left watching the wrong app. A step the request cannot
+satisfy — `email` for a customer with no address — is dropped rather than
+attempted and failed. The OTP row is retired only when every entry refuses it.
+
+What a fallback cannot do is notice a message that was accepted and then never
+arrived: a WhatsApp send to a number with no WhatsApp account is accepted by the
+Cloud API and silently dropped. It covers providers that say no, not recipients
+that are unreachable.
+
+To deliver phone OTPs through WhatsApp, configure `WHATSAPP_TOKEN` and
+`WHATSAPP_PHONE_NUMBER_ID`. When both credentials are present, the provider
+defaults to `cloud`; set `WHATSAPP_PROVIDER=mock` for local testing or
+explicitly to `cloud` to select the live provider.
 The matching approved authentication template (default name
 `verification_code`, language `en_US`) must include a copy-code OTP button.
 Override its name or language with `WHATSAPP_OTP_TEMPLATE` or
@@ -147,12 +170,14 @@ npm run seed && npm run dev    # one shell
 npm run test:integration       # another
 ```
 
-Needs the delivering provider mocked and `DEV_EXPOSE_OTP` on, because it reads
-the `devOtp` the server only returns in that case - which is the shipped local
-configuration (`SMS_PROVIDER=mock`, `OTP_PHONE_DELIVERY=sms`). Under
-`OTP_PHONE_DELIVERY=email` the code goes through the email provider instead, so
-that one has to be mocked too or there is no `devOtp` to read. Creates fresh clock-keyed accounts each run, so it is safe to
-re-run; it never deletes data. Point it elsewhere with `API_BASE_URL`.
+Needs `DEV_EXPOSE_OTP` on and the provider that actually delivers the code
+mocked, because it reads the `devOtp` the server only returns in that case —
+which is the shipped local configuration. Under a chain it is the first entry
+that delivers, so `OTP_PHONE_DELIVERY=whatsapp,email` needs
+`WHATSAPP_PROVIDER=mock`; a live WhatsApp leg sends the code for real and
+leaves no `devOtp` to read. Creates fresh clock-keyed accounts each run, so it
+is safe to re-run; it never deletes data. Point it elsewhere with
+`API_BASE_URL`.
 
 The assertions worth knowing about:
 

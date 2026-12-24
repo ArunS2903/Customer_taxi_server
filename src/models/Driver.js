@@ -210,7 +210,7 @@ driverSchema.statics.normaliseLicence = function normaliseLicence(value) {
 };
 
 /** Applies those rules, so a caller cannot save an unnormalised identifier. */
-driverSchema.pre('validate', function normalise(next) {
+driverSchema.pre('validate', function normalise() {
   if (this.driverId) {
     this.driverId = this.constructor.normaliseDriverId(this.driverId);
     this.driverIdKey = this.constructor.driverIdKeyOf(this.driverId);
@@ -219,8 +219,6 @@ driverSchema.pre('validate', function normalise(next) {
   if (this.licenceNumber) {
     this.licenceNumber = this.constructor.normaliseLicence(this.licenceNumber);
   }
-
-  next();
 });
 
 /** `7` -> `DRV-0007`. */

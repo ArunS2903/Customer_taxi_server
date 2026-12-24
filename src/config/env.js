@@ -26,6 +26,38 @@ function bool(value, fallback) {
   return /^(1|true|yes|on)$/i.test(String(value).trim());
 }
 
+/** The transports a phone OTP may be delivered over, in preference order. */
+const OTP_DELIVERY_CHANNELS = ['whatsapp', 'email', 'sms'];
+
+/**
+ * Parses OTP_PHONE_DELIVERY into an ordered chain.
+ *
+ * It takes either a single channel (`whatsapp`) or a comma-separated
+ * preference order (`whatsapp,email`). Each entry is tried in turn and the
+ * first one a provider accepts wins; the rest are never touched.
+ *
+ * A fallback earns its place because the two realistic transports fail for
+ * unrelated reasons - a WhatsApp template can be rejected, or the number may
+ * have no WhatsApp account behind it, while SMTP can be down or the customer
+ * may have given no address at all. A customer who cannot receive a code
+ * cannot get into their account, so one dead transport should not be the end
+ * of it.
+ *
+ * `auto` is kept as the historical spelling of `email,sms`. Unknown names are
+ * dropped here and reported by `configWarnings`, and an empty result falls
+ * back to `email` rather than to nothing.
+ */
+function otpDeliveryChain(value) {
+  const configured = String(value || 'email').toLowerCase().trim();
+  if (configured === 'auto') return ['email', 'sms'];
+
+  const chain = [];
+  for (const name of list(configured)) {
+    if (OTP_DELIVERY_CHANNELS.includes(name) && !chain.includes(name)) chain.push(name);
+  }
+  return chain.length ? chain : ['email'];
+}
+
 const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
 
@@ -79,6 +111,27 @@ const env = {
     smtpUser: process.env.SMTP_USER || '',
     smtpPassword: process.env.SMTP_PASSWORD || '',
     from: process.env.EMAIL_FROM || 'no-reply@example.com',
+    /**
+     * Where a reply should go. Defaults to the sending account, because mail
+     * with no reply path at all reads as bulk to a spam filter even when every
+     * other signal is clean.
+     */
+    replyTo: (process.env.EMAIL_REPLY_TO || '').trim(),
+
+    /**
+     * Whether to send the branded HTML part at all.
+     *
+     * Set this false when sending from a free consumer mailbox. A personal
+     * Gmail address does not send gradient-header HTML templates; a marketing
+     * agency or a phishing kit does, and that mismatch between a consumer From
+     * address and a corporate-looking body is one of the signals that puts an
+     * otherwise clean, authenticated message in Spam. Plain text from a
+     * personal account looks like what it is.
+     *
+     * Turn it back on once mail goes out from your own authenticated domain,
+     * where the HTML costs nothing and reads better.
+     */
+    sendHtml: bool(process.env.EMAIL_HTML, true),
   },
 
   maps: {
@@ -96,15 +149,26 @@ const env = {
      * Where a code goes when the customer identified themselves by mobile
      * number.
      *
-     * `email` is the deployment policy here: the customer types their mobile
-     * number, and the code is emailed to the address registered against it.
-     * That removes the SMS gateway from the sign-in path entirely, which is
-     * why this exists - an OTP that cannot be delivered is an account that
-     * cannot be entered. `sms` restores the original behaviour, `auto` tries
-     * email first and falls back to SMS, and `whatsapp` uses an authentication
-     * template.
+     * The raw configured string, as written. `whatsapp,email` is the
+     * deployment policy here: the customer types their mobile number, the code
+     * goes to that number on WhatsApp, and if WhatsApp will not take it the
+     * code is emailed to the address on the account instead. That keeps the
+     * SMS gateway out of the sign-in path entirely, which is why this exists -
+     * an OTP that cannot be delivered is an account that cannot be entered.
+     *
+     * Single values still work: `sms` is the original behaviour, `email` sends
+     * only to the account address, `whatsapp` only to WhatsApp, and `auto` is
+     * the old spelling of `email,sms`. See `otpDeliveryChain`.
      */
     phoneDeliveryChannel: (process.env.OTP_PHONE_DELIVERY || 'email').toLowerCase(),
+
+    /**
+     * The same setting, parsed into the ordered list the OTP service actually
+     * walks. `phoneDeliveryChannel` above is kept as the raw configured string
+     * so a warning can quote back exactly what was written.
+     */
+    phoneDeliveryChain: otpDeliveryChain(process.env.OTP_PHONE_DELIVERY),
+
     length: int(process.env.OTP_LENGTH, 6),
     ttlSeconds: int(process.env.OTP_TTL_SECONDS, 300),
     maxAttempts: int(process.env.OTP_MAX_ATTEMPTS, 5),
@@ -302,11 +366,11 @@ function assertRequiredConfig() {
   }
 
   if (env.isProduction) {
-    if (env.sms.provider === 'mock' && env.otp.phoneDeliveryChannel !== 'whatsapp') {
+    if (env.sms.provider === 'mock' && env.otp.phoneDeliveryChain.includes('sms')) {
       throw new Error('SMS_PROVIDER=mock is not allowed in production - OTPs would never be delivered.');
     }
-    if (env.otp.phoneDeliveryChannel === 'whatsapp' && env.whatsapp.provider === 'mock') {
-      throw new Error('WHATSAPP_PROVIDER=mock is not allowed in production when OTP_PHONE_DELIVERY=whatsapp.');
+    if (env.otp.phoneDeliveryChain.includes('whatsapp') && env.whatsapp.provider === 'mock') {
+      throw new Error('WHATSAPP_PROVIDER=mock is not allowed in production when OTP_PHONE_DELIVERY includes whatsapp.');
     }
     if (!env.maps.serverKey) {
       throw new Error('GOOGLE_MAPS_SERVER_KEY is required in production - fares must not rely on the straight-line estimator.');
@@ -325,14 +389,17 @@ function assertRequiredConfig() {
 /** Human readable report of optional integrations that are running on mocks. */
 function configWarnings() {
   const warnings = [];
+  const chain = env.otp.phoneDeliveryChain;
+  // Reads as "WhatsApp, then email" - the order codes are actually tried in.
+  const chainLabel = chain
+    .map((name) => (name === 'sms' ? 'SMS' : name === 'whatsapp' ? 'WhatsApp' : name))
+    .join(', then ');
+
   const mockedOtpChannels = [
+    // Unconditional: admin sign-up codes go by email whatever the phone policy.
     env.email.provider === 'mock' ? 'email' : null,
-    ['sms', 'auto'].includes(env.otp.phoneDeliveryChannel) && env.sms.provider === 'mock'
-      ? 'SMS'
-      : null,
-    env.otp.phoneDeliveryChannel === 'whatsapp' && env.whatsapp.provider === 'mock'
-      ? 'WhatsApp'
-      : null,
+    chain.includes('sms') && env.sms.provider === 'mock' ? 'SMS' : null,
+    chain.includes('whatsapp') && env.whatsapp.provider === 'mock' ? 'WhatsApp' : null,
   ]
     .filter(Boolean)
     .join(' and ');
@@ -355,12 +422,10 @@ function configWarnings() {
     // Worded against OTP_PHONE_DELIVERY, because under the `email` policy no
     // sign-in code goes near this provider and saying otherwise sends anyone
     // debugging a missing code to the console instead of the inbox it is in.
-    const warning =
-      env.otp.phoneDeliveryChannel === 'email'
-        ? 'SMS_PROVIDER=mock - booking and status texts are logged to the console, not sent. Sign-in codes are unaffected: OTP_PHONE_DELIVERY=email routes them over SMTP.'
-        : env.otp.phoneDeliveryChannel === 'whatsapp'
-        ? 'SMS_PROVIDER=mock - booking and status texts are logged to the console, not sent. Phone OTPs are routed through WhatsApp.'
-        : 'SMS_PROVIDER=mock - OTP codes are logged to the console, not texted.';
+    const warning = chain.includes('sms')
+      ? 'SMS_PROVIDER=mock - OTP codes are logged to the console, not texted.'
+      : `SMS_PROVIDER=mock - booking and status texts are logged to the console, not sent. ` +
+        `Sign-in codes are unaffected: OTP_PHONE_DELIVERY routes them to ${chainLabel}.`;
     warnings.push(warning);
   }
   if (env.email.provider === 'mock') {
@@ -390,36 +455,46 @@ function configWarnings() {
       );
     }
   }
-  if (!['email', 'sms', 'auto', 'whatsapp'].includes(env.otp.phoneDeliveryChannel)) {
+  // Names every token that was written but is not a transport, rather than
+  // only reporting that the whole setting was unusable.
+  const unknownChannels = list(String(env.otp.phoneDeliveryChannel)).filter(
+    (name) => name !== 'auto' && !OTP_DELIVERY_CHANNELS.includes(name)
+  );
+  if (unknownChannels.length) {
     warnings.push(
-      `OTP_PHONE_DELIVERY="${env.otp.phoneDeliveryChannel}" is not one of email, sms, auto or whatsapp - falling back to email.`
+      `OTP_PHONE_DELIVERY="${env.otp.phoneDeliveryChannel}" names ${unknownChannels.join(', ')}, ` +
+        `which ${unknownChannels.length === 1 ? 'is not a' : 'are not'} delivery channel` +
+        `${unknownChannels.length === 1 ? '' : 's'} - use whatsapp, email, sms or a comma-separated ` +
+        `order such as "whatsapp,email". Codes will go to ${chainLabel}.`
     );
   }
-  if (env.otp.phoneDeliveryChannel === 'whatsapp' && env.whatsapp.provider === 'mock') {
+
+  if (chain.includes('whatsapp') && env.whatsapp.provider === 'mock') {
     warnings.push('WHATSAPP_PROVIDER=mock - WhatsApp OTPs are logged to the console, not sent.');
   }
   if (
-    env.otp.phoneDeliveryChannel === 'whatsapp' &&
+    chain.includes('whatsapp') &&
     env.whatsapp.provider === 'cloud' &&
     !(env.whatsapp.accessToken && env.whatsapp.phoneNumberId)
   ) {
     warnings.push(
-      'OTP_PHONE_DELIVERY=whatsapp requires WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID - WhatsApp OTP delivery will fail.'
+      'OTP_PHONE_DELIVERY includes whatsapp, which requires WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID - WhatsApp OTP delivery will fail.'
     );
   }
-  if (['email', 'auto'].includes(env.otp.phoneDeliveryChannel) && env.email.provider === 'mock') {
+  if (chain.includes('email') && env.email.provider === 'mock') {
     warnings.push(
       'OTP_PHONE_DELIVERY routes sign-in codes to email, but EMAIL_PROVIDER=mock - codes are only logged. Set EMAIL_PROVIDER=smtp.'
     );
   }
   /**
-   * Under the `email` policy, SMTP is the only way into any account: there is
-   * no SMS fallback to limp along on. The provider does check its own
-   * credentials, but not until something tries to send - which is one failed
-   * sign-in too late. Said at boot instead.
+   * Said at boot because a chain with one live transport has no fallback left:
+   * whatever it is, if its credentials are missing there is no way into any
+   * account. The providers do check their own credentials, but not until
+   * something tries to send - which is one failed sign-in too late.
    */
   if (
-    env.otp.phoneDeliveryChannel === 'email' &&
+    chain.length === 1 &&
+    chain[0] === 'email' &&
     env.email.provider === 'smtp' &&
     !(env.email.smtpHost && env.email.smtpUser && env.email.smtpPassword)
   ) {

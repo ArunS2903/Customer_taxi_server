@@ -47,36 +47,79 @@ function messageFor(purpose, code) {
 }
 
 /**
- * Decides where a code is actually delivered, which is not always the thing the
- * customer typed.
+ * Builds the ordered list of places a code may be delivered to, which is not
+ * always the thing the customer typed.
  *
- * A customer signs in with their mobile number, but the code may go to the
- * account email, SMS, or WhatsApp depending on OTP_PHONE_DELIVERY. The OTP row
- * stays keyed on the identifier the customer typed, because that is what they
- * will be verified against; only the transport changes.
+ * A customer signs in with their mobile number, but the code may go to
+ * WhatsApp, SMS, or the account email depending on OTP_PHONE_DELIVERY. The OTP
+ * row stays keyed on the identifier the customer typed, because that is what
+ * they will be verified against; only the transport changes.
  *
- * Throws rather than quietly changing delivery channels when an email policy
- * has no address: sending the code somewhere unexpected is worse than saying so.
+ * More than one entry means a fallback: `requestOtp` walks them in order and
+ * keeps the first a provider accepts. A step this particular request cannot
+ * satisfy - `email` with no address anywhere - is dropped here rather than
+ * attempted and failed, so `whatsapp,email` still works for a customer who
+ * never gave an email address.
+ *
+ * Throws only when nothing is left, because sending the code somewhere
+ * unexpected is worse than saying so.
  */
-function resolveDelivery({ channel, destination, deliveryEmail }) {
+function resolveDeliveryChain({ channel, destination, deliveryEmail }) {
   if (channel === OTP_CHANNEL.EMAIL) {
-    return { via: OTP_CHANNEL.EMAIL, to: destination };
+    return [{ via: OTP_CHANNEL.EMAIL, to: destination }];
   }
 
-  const policy = env.otp.phoneDeliveryChannel;
-  if (policy === 'sms') return { via: OTP_CHANNEL.SMS, to: destination };
-  if (policy === 'whatsapp') return { via: 'whatsapp', to: destination };
-
   const address = String(deliveryEmail || '').trim().toLowerCase();
-  if (address) return { via: OTP_CHANNEL.EMAIL, to: address };
+  const chain = [];
 
-  if (policy === 'auto') return { via: OTP_CHANNEL.SMS, to: destination };
+  for (const step of env.otp.phoneDeliveryChain) {
+    if (step === 'sms') chain.push({ via: OTP_CHANNEL.SMS, to: destination });
+    else if (step === 'whatsapp') chain.push({ via: 'whatsapp', to: destination });
+    else if (step === 'email' && address) chain.push({ via: OTP_CHANNEL.EMAIL, to: address });
+  }
 
-  throw ApiError.badRequest(
-    'There is no email address on this account to send the code to. Add one in your profile, or contact support.',
-    'OTP_NO_EMAIL_ON_ACCOUNT',
-    { field: 'email' }
-  );
+  if (!chain.length) {
+    throw ApiError.badRequest(
+      'There is no email address on this account to send the code to. Add one in your profile, or contact support.',
+      'OTP_NO_EMAIL_ON_ACCOUNT',
+      { field: 'email' }
+    );
+  }
+
+  return chain;
+}
+
+/**
+ * Hands one code to one transport. Returns the provider's own result, so the
+ * caller can see whether delivery was mocked; throws if the provider refused
+ * it, which is what makes the next step in the chain worth trying.
+ */
+async function deliverCode({ via, to }, { code, purpose, channel, destination }) {
+  if (via === OTP_CHANNEL.SMS) {
+    return smsProvider.sendSms({ to, message: messageFor(purpose, code) });
+  }
+
+  if (via === 'whatsapp') {
+    return whatsappProvider.sendWhatsApp({ to, code });
+  }
+
+  const minutes = minutesToExpiry();
+  const { subject, html } = emailTemplate.otpEmail({
+    code,
+    purpose,
+    minutes,
+    // Named in the email so a customer signing in by mobile number can see
+    // which account the code belongs to, without the full number being in
+    // an inbox that may be shared or synced.
+    maskedIdentifier: channel === OTP_CHANNEL.SMS ? maskPhone(destination) : null,
+  });
+
+  return emailProvider.sendEmail({
+    to,
+    subject,
+    text: emailTemplate.otpText({ code, purpose, minutes }),
+    html,
+  });
 }
 
 /**
@@ -105,7 +148,11 @@ async function requestOtp({
 
   // Resolved before any code is minted: a delivery address we cannot work out
   // should fail the request, not leave a live code nobody can receive.
-  const delivery = resolveDelivery({ channel, destination: normalizedDestination, deliveryEmail });
+  const deliveryChain = resolveDeliveryChain({
+    channel,
+    destination: normalizedDestination,
+    deliveryEmail,
+  });
 
   // Resend cooldown: look at the most recent unconsumed code for this target.
   const latest = await Otp.findOne({ destination: normalizedDestination, purpose })
@@ -158,65 +205,79 @@ async function requestOtp({
     userAgent,
   });
 
+  /**
+   * One attempt per transport, in the configured order, stopping at the first
+   * that is accepted.
+   *
+   * A refusal part-way down the chain is not the end of the request: the code
+   * is already minted and valid, and only where it lands changes. The customer
+   * is told which transport actually took it, via `deliveryChannel` below, so
+   * a code that fell back to email does not leave them watching WhatsApp.
+   *
+   * What this cannot do is notice a message that was accepted and then never
+   * arrived - a WhatsApp send to a number with no WhatsApp account is accepted
+   * by the Cloud API and silently dropped. The fallback covers providers that
+   * say no, not recipients that are unreachable.
+   */
+  let delivery = null;
   let mocked = false;
-  try {
-    if (delivery.via === OTP_CHANNEL.SMS) {
-      const result = await smsProvider.sendSms({
-        to: delivery.to,
-        message: messageFor(purpose, code),
-      });
-      mocked = Boolean(result.mocked);
-    } else if (delivery.via === 'whatsapp') {
-      const result = await whatsappProvider.sendWhatsApp({
-        to: delivery.to,
-        code,
-      });
-      mocked = Boolean(result.mocked);
-    } else {
-      const minutes = minutesToExpiry();
-      const { subject, html } = emailTemplate.otpEmail({
+  let trialNumberUnverified = false;
+
+  for (const candidate of deliveryChain) {
+    try {
+      const result = await deliverCode(candidate, {
         code,
         purpose,
-        minutes,
-        // Named in the email so a customer signing in by mobile number can see
-        // which account the code belongs to, without the full number being in
-        // an inbox that may be shared or synced.
-        maskedIdentifier: channel === OTP_CHANNEL.SMS ? maskPhone(normalizedDestination) : null,
-      });
-      const result = await emailProvider.sendEmail({
-        to: delivery.to,
-        subject,
-        text: emailTemplate.otpText({ code, purpose, minutes }),
-        html,
+        channel,
+        destination: normalizedDestination,
       });
       mocked = Boolean(result.mocked);
-    }
-    if (mocked && env.otp.discloseDevCode) {
-      // One line a tester can grep for while watching the server, and the
-      // place to look when the app's banner is not showing a code: if this
-      // says "returned to client" and the banner is empty, the build is a
-      // release build and is dropping it, which is intended behaviour.
-      logger.warn(
-        `[DEV OTP] ${code} for ${maskPhone(normalizedDestination)} (${purpose}) - ` +
-          `not sent anywhere, returned to client, expires in ${minutesToExpiry()} min`
+      delivery = candidate;
+      break;
+    } catch (err) {
+      if (err.twilioCode === 21608) trialNumberUnverified = true;
+      logger.error(
+        `OTP delivery failed for ${maskPhone(normalizedDestination)} via ${candidate.via}: ${err.message}`
       );
     }
-  } catch (err) {
-    // Delivery failed, so the code is unusable. Retire it rather than leaving
-    // the customer staring at a screen waiting for an SMS that will not arrive.
+  }
+
+  if (!delivery) {
+    // Every transport refused it, so the code is unusable. Retire it rather
+    // than leaving the customer staring at a screen waiting for a code that
+    // will not arrive.
     await Otp.deleteOne({ _id: record._id });
-    logger.error(
-      `OTP delivery failed for ${maskPhone(normalizedDestination)} via ${delivery.via}: ${err.message}`
-    );
-    if (err.twilioCode === 21608) {
+    if (trialNumberUnverified) {
       throw ApiError.badGateway(
         'This Twilio trial account can only send SMS to verified recipient numbers. Verify this phone number in Twilio Console or upgrade the account, then try again.',
         'OTP_RECIPIENT_NOT_VERIFIED'
       );
     }
+    // The provider's own text stays in the log above and out of the response:
+    // it can name credentials, template ids and recipient numbers.
     throw ApiError.internal(
       'We could not send the verification code right now. Please try again.',
       'OTP_DELIVERY_FAILED'
+    );
+  }
+
+  if (delivery !== deliveryChain[0]) {
+    // Worth a line of its own: a sign-in path quietly running on its fallback
+    // is the thing you want to find before the fallback fails too.
+    logger.warn(
+      `OTP for ${maskPhone(normalizedDestination)} fell back to ${delivery.via} ` +
+        `after ${deliveryChain[0].via} was refused.`
+    );
+  }
+
+  if (mocked && env.otp.discloseDevCode) {
+    // One line a tester can grep for while watching the server, and the
+    // place to look when the app's banner is not showing a code: if this
+    // says "returned to client" and the banner is empty, the build is a
+    // release build and is dropping it, which is intended behaviour.
+    logger.warn(
+      `[DEV OTP] ${code} for ${maskPhone(normalizedDestination)} (${purpose}) - ` +
+        `not sent anywhere, returned to client, expires in ${minutesToExpiry()} min`
     );
   }
 
@@ -348,4 +409,4 @@ async function consumeVerificationToken({ destination, purpose, verificationToke
   return true;
 }
 
-module.exports = { requestOtp, verifyOtp, consumeVerificationToken, resolveDelivery };
+module.exports = { requestOtp, verifyOtp, consumeVerificationToken, resolveDeliveryChain };

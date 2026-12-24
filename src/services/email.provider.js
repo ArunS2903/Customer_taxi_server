@@ -66,6 +66,30 @@ function base64Body(text) {
   return Buffer.from(text, 'utf8').toString('base64').replace(/(.{76})/g, '$1\r\n');
 }
 
+/**
+ * Whether the text can travel as-is, with no encoding layer over it.
+ *
+ * Worth checking because base64 is not free: a short ASCII message encoded as
+ * base64 is what bulk and templated mail looks like, while a person's mail
+ * client sends plain 7bit. On a message already fighting for the inbox from a
+ * consumer address, that difference is one more thing not to look like.
+ */
+function isSevenBitSafe(text) {
+  return (
+    /^[\t\n\r\x20-\x7E]*$/.test(text) &&
+    text.split(/\r?\n/).every((line) => line.length <= 990)
+  );
+}
+
+/**
+ * Doubles any leading dot. SMTP ends the body at a line holding a single dot,
+ * so content lines that start with one have to be escaped (RFC 5321 §4.5.2).
+ * Base64 never emits one, which is why only the 7bit path needs this.
+ */
+function dotStuff(text) {
+  return text.replace(/^\./gm, '..');
+}
+
 async function sendViaMock({ to, subject, text }) {
   logger.warn('--------------------------------------------------------');
   logger.warn(`[MOCK EMAIL] from: ${resolveFrom().header}`);
@@ -176,20 +200,28 @@ async function sendViaSmtp({ to, subject, text, html }) {
     await command(socket, `RCPT TO:<${to}>`, [250, 251]);
     await command(socket, 'DATA', [354]);
 
+    const plainSevenBit = !html && isSevenBitSafe(text);
     const boundary = `pp_${crypto.randomBytes(12).toString('hex')}`;
     const messageId = `<${crypto.randomUUID()}@${from.address.split('@')[1] || 'localhost'}>`;
 
     const headers = [
       `From: ${from.header}`,
       `To: ${to}`,
+      `Reply-To: ${env.email.replyTo || from.address}`,
       `Subject: ${subject}`,
       `Message-ID: ${messageId}`,
       `Date: ${new Date().toUTCString()}`,
+      /**
+       * RFC 3834. Says plainly that this is machine-generated transactional
+       * mail rather than a bulk campaign, which is the distinction a filter is
+       * trying to make when it decides between the inbox and Spam.
+       */
+      'Auto-Submitted: auto-generated',
       'MIME-Version: 1.0',
       html
         ? `Content-Type: multipart/alternative; boundary="${boundary}"`
         : 'Content-Type: text/plain; charset=utf-8',
-      ...(html ? [] : ['Content-Transfer-Encoding: base64']),
+      ...(html ? [] : [`Content-Transfer-Encoding: ${plainSevenBit ? '7bit' : 'base64'}`]),
     ].join('\r\n');
 
     const body = html
@@ -206,9 +238,10 @@ async function sendViaSmtp({ to, subject, text, html }) {
           base64Body(html),
           `--${boundary}--`,
         ].join('\r\n')
-      : base64Body(text);
+      : plainSevenBit
+        ? dotStuff(text.replace(/\r?\n/g, '\r\n'))
+        : base64Body(text);
 
-    // Base64 never produces a bare "." line, so no dot-stuffing is needed.
     await command(socket, `${headers}\r\n\r\n${body}\r\n.`, [250]);
 
     await command(socket, 'QUIT', [221]).catch(() => {});
@@ -224,9 +257,13 @@ async function sendViaSmtp({ to, subject, text, html }) {
  * multipart/alternative and `text` is the fallback an inbox without HTML sees.
  */
 async function sendEmail({ to, subject, text, html }) {
+  // Dropped here rather than at each call site, so every message this server
+  // sends obeys one setting. See env.email.sendHtml for why it exists.
+  const body = env.email.sendHtml ? html : undefined;
+
   switch (env.email.provider) {
     case 'smtp':
-      return sendViaSmtp({ to, subject, text, html });
+      return sendViaSmtp({ to, subject, text, html: body });
     case 'mock':
       return sendViaMock({ to, subject, text });
     default:

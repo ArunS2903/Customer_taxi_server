@@ -141,19 +141,31 @@ function otpEmail({ code, purpose, minutes, maskedIdentifier }) {
             </div>`;
 
   return {
-    subject: `${code} is your ${env.brand.appName} code`,
+    /**
+     * Brand first, code second.
+     *
+     * A subject that opens with a bare six-digit number is one of the oldest
+     * phishing shapes there is, and Gmail scores it accordingly - which is how
+     * a code nobody can read ends up in Spam. Leading with the sender's own
+     * name says who it is from before it says anything else, and the code is
+     * still early enough to be readable in a phone's notification preview,
+     * which is the whole point of putting it in the subject at all.
+     */
+    subject: `${env.brand.appName}: ${code} is your ${codeNoun(purpose)}`,
     html: shell({ title, preheader: `${title} - expires in ${minutes} minutes.`, bodyHtml }),
   };
 }
 
 /** The plain-text fallback, and what the mock provider logs. */
+/** "sign-in code" / "password reset code" / "verification code". */
+function codeNoun(purpose) {
+  if (purpose === 'reset_password' || purpose === 'password_reset') return 'password reset code';
+  if (purpose === 'login') return 'sign-in code';
+  return 'verification code';
+}
+
 function otpText({ code, purpose, minutes }) {
-  const what =
-    purpose === 'reset_password' || purpose === 'password_reset'
-      ? 'password reset code'
-      : purpose === 'login'
-        ? 'sign-in code'
-        : 'verification code';
+  const what = codeNoun(purpose);
 
   return (
     `${code} is your ${env.brand.appName} ${what}. ` +
