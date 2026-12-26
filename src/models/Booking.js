@@ -128,6 +128,11 @@ const driverSchema = new mongoose.Schema(
     smsTo: { type: String, trim: true, default: null },
     smsSentAt: { type: Date, default: null },
     smsError: { type: String, trim: true, maxlength: 300, default: null },
+
+    /** Whether the allocated driver was emailed the trip details and directions. */
+    emailTo: { type: String, trim: true, default: null },
+    emailSentAt: { type: Date, default: null },
+    emailError: { type: String, trim: true, maxlength: 300, default: null },
   },
   { _id: false }
 );
@@ -723,6 +728,9 @@ bookingSchema.methods.driverJSON = function driverJSON({ forAdmin = false } = {}
           smsTo: driver.smsTo || null,
           smsSentAt: driver.smsSentAt || null,
           smsError: driver.smsError || null,
+          emailTo: driver.emailTo || null,
+          emailSentAt: driver.emailSentAt || null,
+          emailError: driver.emailError || null,
         }
       : {}),
   };

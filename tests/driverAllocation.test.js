@@ -10,6 +10,7 @@ process.env.MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/
 
 const Booking = require('../src/models/Booking');
 const allocation = require('../src/services/driverAllocation.service');
+const emailProvider = require('../src/services/email.provider');
 const notificationService = require('../src/services/notification.service');
 const schemas = require('../src/validators/booking');
 const { BOOKING_STATUS, DRIVER_ALLOCATION_STATUS } = require('../src/constants/domain');
@@ -286,7 +287,7 @@ test.describe('driverSnapshot', () => {
     assert.equal(snapshot.note, 'Customer asked for an experienced driver');
   });
 
-  test('starts with no SMS recorded, so an unsent text is never reported as sent', () => {
+  test('starts with no SMS or email recorded, so an unsent notice is never reported as sent', () => {
     const snapshot = allocation.driverSnapshot({
       driver: makeDriver(),
       booking: makeBooking(),
@@ -295,6 +296,68 @@ test.describe('driverSnapshot', () => {
 
     assert.equal(snapshot.smsSentAt, null);
     assert.equal(snapshot.smsTo, null);
+    assert.equal(snapshot.emailSentAt, null);
+    assert.equal(snapshot.emailTo, null);
+    assert.equal(snapshot.emailError, null);
+  });
+});
+
+test.describe('notifyDriverOfAllocation', () => {
+  test('emails the allocated driver with From -> To directions and records outcome', async () => {
+    const originalSendEmail = emailProvider.sendEmail;
+    const originalUpdateOne = Booking.updateOne;
+    let sentPayload = null;
+    let recordedUpdate = null;
+
+    emailProvider.sendEmail = async (payload) => {
+      sentPayload = payload;
+      return { mocked: true };
+    };
+    Booking.updateOne = async (filter, update) => {
+      recordedUpdate = { filter, update };
+      return { modifiedCount: 1 };
+    };
+
+    try {
+      const booking = makeBooking();
+      const driver = makeDriver({ email: 'driver@example.com' });
+      const result = await allocation.notifyDriverOfAllocation(booking, driver);
+
+      assert.equal(result.sent, true);
+      assert.equal(result.to, 'driver@example.com');
+      assert.equal(sentPayload.to, 'driver@example.com');
+      assert.match(sentPayload.subject, /^PP Track: New Trip Assigned - TX-000042$/);
+      assert.ok(sentPayload.text.includes('From Location: Gandhipuram'));
+      assert.ok(sentPayload.text.includes('To Location: Ooty'));
+      assert.ok(sentPayload.text.includes('https://www.google.com/maps/dir/?'));
+      assert.equal(recordedUpdate.update.$set['driver.emailTo'], 'driver@example.com');
+      assert.ok(recordedUpdate.update.$set['driver.emailSentAt'] instanceof Date);
+      assert.equal(recordedUpdate.update.$set['driver.emailError'], null);
+    } finally {
+      emailProvider.sendEmail = originalSendEmail;
+      Booking.updateOne = originalUpdateOne;
+    }
+  });
+
+  test('skips cleanly when the driver has no email on file', async () => {
+    const originalSendEmail = emailProvider.sendEmail;
+    const originalUpdateOne = Booking.updateOne;
+    let sendCalled = false;
+
+    emailProvider.sendEmail = async () => {
+      sendCalled = true;
+    };
+    Booking.updateOne = async () => ({ modifiedCount: 1 });
+
+    try {
+      const result = await allocation.notifyDriverOfAllocation(makeBooking(), makeDriver({ email: null }));
+      assert.equal(sendCalled, false);
+      assert.equal(result.sent, false);
+      assert.equal(result.skipped, true);
+    } finally {
+      emailProvider.sendEmail = originalSendEmail;
+      Booking.updateOne = originalUpdateOne;
+    }
   });
 });
 

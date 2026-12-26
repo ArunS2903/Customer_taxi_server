@@ -7,6 +7,8 @@ const Driver = require('../models/Driver');
 const ApiError = require('../utils/ApiError');
 const logger = require('../config/logger');
 const notificationService = require('./notification.service');
+const emailProvider = require('./email.provider');
+const emailTemplate = require('./emailTemplate.service');
 const { DRIVER_STATUS } = require('../constants/driver');
 const {
   BOOKING_STATUS,
@@ -249,10 +251,13 @@ function driverSnapshot({ driver, booking, admin, note }) {
     allocatedByAdminName: admin?.username || admin?.fullName || null,
     note: note || null,
 
-    // Filled in by the SMS attempt below; null means "not texted yet".
+    // Filled in by the SMS and driver email attempts below.
     smsTo: null,
     smsSentAt: null,
     smsError: null,
+    emailTo: null,
+    emailSentAt: null,
+    emailError: null,
   };
 }
 
@@ -418,6 +423,69 @@ async function notifyCustomerOfAllocation(booking) {
 }
 
 /**
+ * Emails the allocated driver the trip details and Google Maps directions
+ * from pickup ("From") to drop ("To"). Best-effort and never throws.
+ */
+async function notifyDriverOfAllocation(booking, driver) {
+  const to = String(driver?.email || '').trim().toLowerCase();
+
+  if (!to) {
+    const error = 'Driver has no email address on file.';
+    try {
+      await Booking.updateOne(
+        { _id: booking._id },
+        {
+          $set: {
+            'driver.emailTo': null,
+            'driver.emailSentAt': null,
+            'driver.emailError': error,
+          },
+        }
+      );
+    } catch (err) {
+      logger.warn(`Could not record driver email outcome on ${booking.bookingCode}: ${err.message}`);
+    }
+    return { sent: false, to: null, skipped: true, error };
+  }
+
+  let sent = false;
+  let sentAt = null;
+  let error = null;
+
+  try {
+    const { subject, text, html, attachments } = emailTemplate.driverAllocatedEmail({
+      booking,
+      driver,
+    });
+    await emailProvider.sendEmail({ to, subject, text, html, attachments });
+    sent = true;
+    sentAt = new Date();
+  } catch (err) {
+    error = String(err.message || err).slice(0, 300);
+    logger.warn(
+      `Driver allocation email for ${booking.bookingCode} to ${to} failed: ${error}`
+    );
+  }
+
+  try {
+    await Booking.updateOne(
+      { _id: booking._id },
+      {
+        $set: {
+          'driver.emailTo': to,
+          'driver.emailSentAt': sentAt,
+          'driver.emailError': error,
+        },
+      }
+    );
+  } catch (err) {
+    logger.warn(`Could not record driver email outcome on ${booking.bookingCode}: ${err.message}`);
+  }
+
+  return { sent, to, skipped: false, error };
+}
+
+/**
  * Takes the driver off a booking.
  *
  * The status is wound back to `Confirmed` when it was `Driver Assigned`, because
@@ -485,6 +553,7 @@ module.exports = {
   allocateDriver,
   releaseDriver,
   notifyCustomerOfAllocation,
+  notifyDriverOfAllocation,
   availableDrivers,
   conflictingBookings,
   findDriverOr404,

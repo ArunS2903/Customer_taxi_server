@@ -1,6 +1,33 @@
 'use strict';
 
-const { env } = require('../config/env');
+const fs = require('fs');
+const path = require('path');
+const { formatPhoneForDisplay } = require('../utils/phone');
+
+/**
+ * Brand name rendered across all outbound email templates.
+ * Always kept as "PP Track" so emails stay on-brand even if an environment
+ * variable still holds an older company name.
+ */
+const EMAIL_BRAND_NAME = 'PP Track';
+const LOGO_CID = 'pp-track-logo';
+const LOGO_PATH = path.join(__dirname, '..', 'assets', 'pp-track-logo.png');
+
+let cachedLogoBuffer = null;
+
+function logoAttachment() {
+  try {
+    if (!cachedLogoBuffer) cachedLogoBuffer = fs.readFileSync(LOGO_PATH);
+    return {
+      filename: 'pp-track-logo.png',
+      contentType: 'image/png',
+      contentId: LOGO_CID,
+      content: cachedLogoBuffer,
+    };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The HTML wrapper every outbound email shares.
@@ -11,29 +38,33 @@ const { env } = require('../config/env');
  * most of what survives. The same constraint rules out flexbox, CSS gradients
  * on text, and web fonts.
  *
- * The brand gradient from the PP Track logo - orange through red and
- * pink into purple - is applied with `background-image` and backed by a solid
- * `background-color`, so a client that drops the gradient still shows the
- * right brand colour behind white text instead of white-on-white.
+ * The brand gradient is sampled from the PP Track logo - flame orange through
+ * fiery red into dark charcoal - applied with `background-image` and backed by
+ * a solid `background-color` so clients that drop the gradient still show the
+ * right brand colour behind white text.
  */
 
 const BRAND = {
-  orange: '#fd6a3e',
-  red: '#fa1f32',
-  pink: '#f33685',
-  magenta: '#e63199',
-  purple: '#9b3dbb',
-  // The solid fallback. Mid-ramp, and dark enough to carry white text.
-  solid: '#d8102b',
-  ink: '#14181f',
-  body: '#3f4654',
-  muted: '#6b7488',
-  border: '#e6e8ee',
+  gold: '#f59e0b',
+  orange: '#f06000',
+  red: '#d91400',
+  crimson: '#a80d00',
+  charcoal: '#181818',
+  black: '#0f1012',
+  // The solid fallback. Rich logo red, dark enough to carry white text.
+  solid: '#c91c00',
+  ink: '#111315',
+  body: '#33373d',
+  muted: '#646973',
+  border: '#e5e7eb',
   surface: '#ffffff',
-  page: '#f5f6f9',
+  page: '#f4f4f5',
+  calloutBg: '#fff6f0',
+  calloutBorder: '#f5c6b0',
 };
 
-const GRADIENT = `linear-gradient(135deg, ${BRAND.orange} 0%, ${BRAND.red} 28%, ${BRAND.pink} 58%, ${BRAND.magenta} 78%, ${BRAND.purple} 100%)`;
+const GRADIENT = `linear-gradient(135deg, ${BRAND.orange} 0%, ${BRAND.red} 38%, ${BRAND.crimson} 68%, ${BRAND.charcoal} 100%)`;
+const PILL_GRADIENT = `linear-gradient(90deg, #ff8c00 0%, #f05000 36%, #b81800 72%, #180602 100%)`;
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -51,8 +82,24 @@ function escapeHtml(value) {
  * first words of the body instead, which for an OTP mail means the inbox list
  * displays the code.
  */
-function shell({ title, preheader, bodyHtml }) {
-  const appName = escapeHtml(env.brand.appName);
+function shell({ title, preheader, bodyHtml, showLogo = false }) {
+  const appName = escapeHtml(EMAIL_BRAND_NAME);
+  const hasLogo = showLogo && Boolean(logoAttachment());
+  const headerContent = hasLogo
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+              <tr>
+                <td width="178" valign="middle" style="padding-right:16px;">
+                  <img src="cid:${LOGO_CID}" alt="${appName}" width="166" style="display:block;border:0;outline:none;text-decoration:none;max-width:166px;height:auto;">
+                </td>
+                <td width="1" valign="middle" style="background-color:rgba(255,255,255,0.45);font-size:0;line-height:0;">&nbsp;</td>
+                <td valign="middle" style="padding-left:16px;">
+                  <div style="font-family:Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:21px;line-height:1.15;font-weight:700;color:#ffffff;letter-spacing:0.4px;">${appName}</div>
+                  <div style="font-family:Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:13px;line-height:1.35;font-style:italic;color:#ffffff;opacity:0.92;padding-top:3px;">Every journey, made easy.</div>
+                </td>
+              </tr>
+            </table>`
+    : `<div style="font-family:Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:20px;line-height:1.2;font-weight:700;color:#ffffff;letter-spacing:0.5px;">${appName}</div>
+            <div style="font-family:Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:12.5px;line-height:1.4;font-style:italic;color:#ffffff;opacity:0.9;padding-top:4px;">Every journey, made easy.</div>`;
 
   return `<!doctype html>
 <html lang="en">
@@ -66,11 +113,10 @@ function shell({ title, preheader, bodyHtml }) {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:${BRAND.page};padding:24px 12px;">
   <tr>
     <td align="center">
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;background-color:${BRAND.surface};border-radius:16px;overflow:hidden;border:1px solid ${BRAND.border};">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:580px;background-color:${BRAND.surface};border-radius:16px;overflow:hidden;border:1px solid ${BRAND.border};">
         <tr>
-          <td style="background-color:${BRAND.solid};background-image:${GRADIENT};padding:28px 32px;">
-            <div style="font-family:Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:19px;line-height:1.2;font-weight:700;color:#ffffff;letter-spacing:0.4px;">${appName}</div>
-            <div style="font-family:Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:12.5px;line-height:1.4;color:#ffffff;opacity:0.9;padding-top:4px;">Travel &amp; cab booking</div>
+          <td style="background-color:${BRAND.solid};background-image:${GRADIENT};border-bottom:3px solid ${BRAND.orange};padding:20px 24px;">
+            ${headerContent}
           </td>
         </tr>
         <tr>
@@ -111,8 +157,8 @@ function otpEmail({ code, purpose, minutes, maskedIdentifier }) {
 
   const leads = {
     login: maskedIdentifier
-      ? `Use this code to sign in to ${escapeHtml(env.brand.appName)} with mobile number ${escapeHtml(maskedIdentifier)}.`
-      : `Use this code to sign in to ${escapeHtml(env.brand.appName)}.`,
+      ? `Use this code to sign in to ${escapeHtml(EMAIL_BRAND_NAME)} with mobile number ${escapeHtml(maskedIdentifier)}.`
+      : `Use this code to sign in to ${escapeHtml(EMAIL_BRAND_NAME)}.`,
     register: 'Use this code to finish creating your account.',
     reset_password: 'Use this code to set a new password.',
     verify_email: 'Use this code to confirm this email address.',
@@ -129,14 +175,14 @@ function otpEmail({ code, purpose, minutes, maskedIdentifier }) {
             <div style="padding-bottom:22px;">${lead}</div>
             <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
               <tr>
-                <td align="center" style="background-color:#fff4f5;border:1px solid #fbd3d9;border-radius:12px;padding:20px 12px;">
+                <td align="center" style="background-color:${BRAND.calloutBg};border:1px solid ${BRAND.calloutBorder};border-radius:12px;padding:20px 12px;">
                   <div style="font-family:Consolas,Menlo,Courier New,monospace;font-size:34px;line-height:1.1;font-weight:700;letter-spacing:9px;color:${BRAND.solid};">${escapeHtml(code)}</div>
                 </td>
               </tr>
             </table>
             <div style="padding-top:18px;">This code expires in <strong>${minutes} minute${minutes === 1 ? '' : 's'}</strong> and can be used once.</div>
             <div style="padding-top:14px;color:${BRAND.muted};font-size:13px;">
-              ${escapeHtml(env.brand.appName)} will never ask you for this code by phone, SMS or email.
+              ${escapeHtml(EMAIL_BRAND_NAME)} will never ask you for this code by phone, SMS or email.
               If you did not request it, you can ignore this message and nothing will change.
             </div>`;
 
@@ -151,7 +197,7 @@ function otpEmail({ code, purpose, minutes, maskedIdentifier }) {
      * still early enough to be readable in a phone's notification preview,
      * which is the whole point of putting it in the subject at all.
      */
-    subject: `${env.brand.appName}: ${code} is your ${codeNoun(purpose)}`,
+    subject: `${EMAIL_BRAND_NAME}: ${code} is your ${codeNoun(purpose)}`,
     html: shell({ title, preheader: `${title} - expires in ${minutes} minutes.`, bodyHtml }),
   };
 }
@@ -168,7 +214,7 @@ function otpText({ code, purpose, minutes }) {
   const what = codeNoun(purpose);
 
   return (
-    `${code} is your ${env.brand.appName} ${what}. ` +
+    `${code} is your ${EMAIL_BRAND_NAME} ${what}. ` +
     `It expires in ${minutes} minute${minutes === 1 ? '' : 's'} and can be used once. ` +
     'Do not share it with anyone.'
   );
@@ -181,7 +227,7 @@ function noticeEmail({ title, preheader, paragraphs = [], callout, actionLabel, 
     ...paragraphs.map((p) => `<div style="padding-bottom:14px;">${escapeHtml(p)}</div>`),
     callout
       ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>` +
-        `<td style="background-color:#fff4f5;border:1px solid #fbd3d9;border-radius:12px;padding:16px 18px;color:${BRAND.ink};font-size:14px;">${escapeHtml(callout)}</td>` +
+        `<td style="background-color:${BRAND.calloutBg};border:1px solid ${BRAND.calloutBorder};border-radius:12px;padding:16px 18px;color:${BRAND.ink};font-size:14px;">${escapeHtml(callout)}</td>` +
         `</tr></table>`
       : '',
     actionLabel && actionUrl
@@ -195,4 +241,337 @@ function noticeEmail({ title, preheader, paragraphs = [], callout, actionLabel, 
   return shell({ title, preheader: preheader || title, bodyHtml: body });
 }
 
-module.exports = { otpEmail, otpText, noticeEmail, shell, escapeHtml, BRAND, GRADIENT };
+function formatBookingDateTime(value) {
+  if (!value) return 'N/A';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'N/A';
+  return date.toLocaleString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+function formatBookingDate(value) {
+  if (!value) return 'N/A';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'N/A';
+  return date.toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+/**
+ * Short confirmation email sent to PP Track admin users whenever a customer
+ * confirms a booking through the Customer Web.
+ */
+function bookingConfirmedAdminEmail(booking) {
+  const appName = EMAIL_BRAND_NAME;
+  const bookingId = booking?.bookingCode || 'N/A';
+  const customerName = booking?.customerName || 'N/A';
+  const phoneNumber = booking?.customerPhone
+    ? formatPhoneForDisplay(booking.customerPhone)
+    : 'N/A';
+  const pickupLocation = booking?.pickup?.address || 'N/A';
+  const dropLocation = booking?.destination?.address || 'N/A';
+  const pickupDateTime = formatBookingDateTime(
+    booking?.hire?.startAt || booking?.scheduledAt || booking?.createdAt
+  );
+  const returnDate = formatBookingDate(booking?.hire?.endAt);
+  const vehicleType = booking?.vehicleTypeName || booking?.vehicle?.name || 'N/A';
+
+  const details = [
+    ['Booking ID', bookingId],
+    ['Customer Name', customerName],
+    ['Phone Number', phoneNumber],
+    ['Pickup Location', pickupLocation],
+    ['Drop Location', dropLocation],
+    ['Pickup Date & Time', pickupDateTime],
+    ['Return Date', returnDate],
+    ['Vehicle Type', vehicleType],
+  ];
+
+  const text = [
+    'Hello Admin,',
+    '',
+    `A new customer booking has been successfully confirmed through the ${appName} Customer Website.`,
+    '',
+    'Booking Details',
+    ...details.map(([label, value]) => `- ${label}: ${value}`),
+    '',
+    'Status: Confirmed',
+    '',
+    'Please review the booking and proceed with the necessary arrangements.',
+    '',
+    'Regards,',
+    `${appName} – Booking Management System`,
+    'Every journey, made easy.',
+  ].join('\n');
+
+  const rowsHtml = details
+    .map(
+      ([label, value]) =>
+        `<li style="margin:0 0 6px 0;"><strong style="color:${BRAND.ink};">${escapeHtml(label)}:</strong> ${escapeHtml(value)}</li>`
+    )
+    .join('\n              ');
+
+  const title = `New Booking Confirmed - ${bookingId}`;
+  const bodyHtml = `
+            <div style="padding-bottom:14px;">Hello Admin,</div>
+            <div style="padding-bottom:16px;">A new customer booking has been successfully confirmed through the ${escapeHtml(appName)} Customer Website.</div>
+            <div style="font-size:15px;font-weight:700;color:${BRAND.ink};padding-bottom:8px;">Booking Details</div>
+            <ul style="margin:0 0 16px 0;padding-left:20px;color:${BRAND.body};font-size:14px;line-height:1.5;">
+              ${rowsHtml}
+            </ul>
+            <div style="padding-bottom:14px;"><strong style="color:${BRAND.ink};">Status:</strong> Confirmed</div>
+            <div style="padding-bottom:18px;">Please review the booking and proceed with the necessary arrangements.</div>
+            <div style="color:${BRAND.body};font-size:14px;line-height:1.6;">
+              Regards,<br>
+              <strong style="color:${BRAND.ink};">${escapeHtml(appName)} &ndash; Booking Management System</strong><br>
+              <span style="color:${BRAND.muted};">Every journey, made easy.</span>
+            </div>`;
+
+  const inlineLogo = logoAttachment();
+
+  return {
+    subject: `${appName}: ${title}`,
+    text,
+    attachments: inlineLogo ? [inlineLogo] : [],
+    html: shell({
+      title,
+      preheader: `Booking ${bookingId} confirmed by ${customerName}.`,
+      bodyHtml,
+      showLogo: Boolean(inlineLogo),
+    }),
+  };
+}
+
+function formatMapPoint(place) {
+  if (!place) return '';
+  const lat = Number(place.latitude);
+  const lng = Number(place.longitude);
+  if (Number.isFinite(lat) && Number.isFinite(lng) && !(lat === 0 && lng === 0)) {
+    return `${lat},${lng}`;
+  }
+  return String(place.address || '').trim();
+}
+
+/**
+ * Builds a Google Maps driving directions URL from pickup ("From") to drop ("To").
+ * Uses coordinates when available for pin-accurate routing, falling back to addresses.
+ */
+function buildDirectionsUrl(pickup, destination) {
+  const origin = formatMapPoint(pickup);
+  const dest = formatMapPoint(destination);
+  if (!origin || !dest) return null;
+
+  const params = new URLSearchParams({
+    api: '1',
+    origin,
+    destination: dest,
+    travelmode: 'driving',
+  });
+  return `https://www.google.com/maps/dir/?${params.toString()}`;
+}
+
+/**
+ * Builds a Google Maps pin URL for a single location (From or To).
+ */
+function buildLocationUrl(place) {
+  const query = formatMapPoint(place);
+  if (!query) return null;
+
+  const params = new URLSearchParams({
+    api: '1',
+    query,
+  });
+  return `https://www.google.com/maps/search/?${params.toString()}`;
+}
+
+/**
+ * Email sent to the allocated driver with trip details, individual From/To
+ * location buttons, and a Google Maps driving directions link.
+ */
+function driverAllocatedEmail({ booking, driver }) {
+  const appName = EMAIL_BRAND_NAME;
+  const driverName = driver?.fullName || booking?.driver?.name || 'Driver';
+  const bookingId = booking?.bookingCode || 'N/A';
+  const customerName = booking?.customerName || 'N/A';
+  const rawPhone = String(booking?.customerPhone || '').trim();
+  const customerPhone = rawPhone ? formatPhoneForDisplay(rawPhone) : 'N/A';
+  const telHref = rawPhone ? `tel:${rawPhone.replace(/\s+/g, '')}` : null;
+  const fromLocation = booking?.pickup?.address || 'N/A';
+  const toLocation = booking?.destination?.address || 'N/A';
+  const pickupDateTime = formatBookingDateTime(
+    booking?.hire?.startAt || booking?.scheduledAt || booking?.createdAt
+  );
+  const returnDate = formatBookingDate(booking?.hire?.endAt);
+  const vehicleName =
+    booking?.vehicle?.name || booking?.driver?.vehicleModel || booking?.vehicleTypeName || 'N/A';
+  const plate = booking?.vehicle?.registrationNumber || booking?.driver?.vehicleNumber || '';
+  const vehicle = plate ? `${vehicleName} (${plate})` : vehicleName;
+  const fromLocationUrl = buildLocationUrl(booking?.pickup);
+  const toLocationUrl = buildLocationUrl(booking?.destination);
+  const directionsUrl = buildDirectionsUrl(booking?.pickup, booking?.destination);
+  const notes = [booking?.driver?.note, booking?.specialInstructions].filter(Boolean).join(' | ');
+
+  const details = [
+    ['🎫', 'Booking ID', bookingId, null],
+    ['👤', 'Customer Name', customerName, null],
+    ['📞', 'Customer Phone', customerPhone, telHref],
+    ['📍', 'From Location', fromLocation, null],
+    ['🏁', 'To Location', toLocation, null],
+    ['📅', 'Pickup Date & Time', pickupDateTime, null],
+    ['📅', 'Return Date', returnDate, null],
+    ['🚗', 'Vehicle', vehicle, null],
+    ...(notes ? [['📝', 'Instructions', notes, null]] : []),
+  ];
+
+  const text = [
+    `Hello ${driverName},`,
+    '',
+    `You have been allocated to a new trip through ${appName}.`,
+    '',
+    'Trip Details',
+    ...details.map(([, label, value]) => `- ${label}: ${value}`),
+    ...(fromLocationUrl ? ['', `From Location: ${fromLocationUrl}`] : []),
+    ...(toLocationUrl ? [`To Location: ${toLocationUrl}`] : []),
+    ...(directionsUrl ? [`Directions (From -> To): ${directionsUrl}`] : []),
+    '',
+    'Please reach the pickup location on time and have a safe journey.',
+    '',
+    'Regards,',
+    `${appName} – Booking Management System`,
+    'Every journey, made easy.',
+  ].join('\n');
+
+  const pillButton = (href, label, minWidth = 170) =>
+    `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="display:inline-table;vertical-align:middle;">
+              <tr>
+                <td align="center" style="background-color:${BRAND.solid};background-image:${PILL_GRADIENT};border-radius:999px;min-width:${minWidth}px;">
+                  <a href="${escapeHtml(href)}" style="display:inline-block;padding:11px 22px;font-family:Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:13.5px;font-weight:700;color:#ffffff;text-decoration:none;white-space:nowrap;">${label}</a>
+                </td>
+              </tr>
+            </table>`;
+
+  const locationButtonsHtml =
+    fromLocationUrl || toLocationUrl
+      ? `
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 20px 0;">
+              <tr>
+                ${
+                  fromLocationUrl
+                    ? `<td style="padding:0 12px 8px 0;">${pillButton(fromLocationUrl, '&#128205; From Location', 165)}</td>`
+                    : ''
+                }
+                ${
+                  toLocationUrl
+                    ? `<td style="padding:0 0 8px 0;">${pillButton(toLocationUrl, '&#128205; To Location', 165)}</td>`
+                    : ''
+                }
+              </tr>
+            </table>`
+      : '';
+
+  const rowsHtml = details
+    .map(([icon, label, value, href]) => {
+      const valueHtml = href
+        ? `<a href="${escapeHtml(href)}" style="color:#1a73e8;text-decoration:underline;font-weight:500;">${escapeHtml(value)}</a>`
+        : `<span style="color:${BRAND.ink};">${escapeHtml(value)}</span>`;
+      return `<tr>
+                <td width="26" valign="top" style="padding:4px 6px 4px 0;font-size:14px;line-height:1.45;">${icon}</td>
+                <td valign="top" style="padding:4px 0;font-size:14px;line-height:1.45;color:${BRAND.body};"><strong style="color:${BRAND.ink};">${escapeHtml(label)}:</strong> ${valueHtml}</td>
+              </tr>`;
+    })
+    .join('\n              ');
+
+  const directionsHtml = directionsUrl
+    ? `
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:18px 0 12px 0;">
+              <tr>
+                <td>${pillButton(directionsUrl, 'Open Directions (From &rarr; To)', 235)}</td>
+              </tr>
+            </table>
+            <div style="padding-bottom:16px;font-size:12.5px;line-height:1.5;color:${BRAND.muted};word-break:break-all;">
+              Google Maps link: <a href="${escapeHtml(directionsUrl)}" style="color:${BRAND.red};text-decoration:underline;">${escapeHtml(directionsUrl)}</a>
+            </div>`
+    : '';
+
+  const title = `New Trip Assigned - ${bookingId}`;
+  const bodyHtml = `
+            <div style="font-size:16px;font-weight:700;color:${BRAND.ink};padding-bottom:6px;">Hello ${escapeHtml(driverName)},</div>
+            <div style="font-size:14.5px;color:${BRAND.body};padding-bottom:16px;">You have been allocated to a new trip through ${escapeHtml(appName)}.</div>
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:0 0 16px 0;">
+              <tr>
+                <td style="background-color:#fff5ec;border:1px solid #f0a875;border-radius:12px;padding:13px 16px;font-size:14px;line-height:1.55;color:${BRAND.ink};">
+                  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+                    <tr>
+                      <td width="24" valign="top" style="padding:2px 4px 4px 0;font-size:14px;">&#128205;</td>
+                      <td valign="top" style="padding:2px 0 4px 0;font-size:14px;color:${BRAND.ink};"><strong>From:</strong> ${escapeHtml(fromLocation)}</td>
+                    </tr>
+                    <tr>
+                      <td width="24" valign="top" style="padding:2px 4px 0 0;font-size:14px;">&#128681;</td>
+                      <td valign="top" style="padding:2px 0 0 0;font-size:14px;color:${BRAND.ink};"><strong>To:</strong> ${escapeHtml(toLocation)}</td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+            </table>
+            ${locationButtonsHtml}
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border-bottom:1px solid #f2b082;margin-bottom:12px;">
+              <tr>
+                <td style="padding-bottom:7px;font-size:16px;font-weight:700;color:${BRAND.ink};">&#128663; Trip Details</td>
+              </tr>
+            </table>
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+              ${rowsHtml}
+            </table>
+            ${directionsHtml}
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="border-top:1px solid #f2d5be;margin-top:4px;margin-bottom:14px;">
+              <tr>
+                <td style="padding-top:12px;font-size:14px;line-height:1.5;color:${BRAND.ink};">&#128663; Please reach the pickup location on time and have a safe journey.</td>
+              </tr>
+            </table>
+            <div style="color:${BRAND.body};font-size:14px;line-height:1.6;">
+              Regards,<br>
+              <strong style="color:${BRAND.ink};">${escapeHtml(appName)} &ndash; Booking Management System</strong><br>
+              <span style="color:${BRAND.muted};font-style:italic;">Every journey, made easy.</span>
+            </div>`;
+
+  const inlineLogo = logoAttachment();
+
+  return {
+    subject: `${appName}: ${title}`,
+    text,
+    attachments: inlineLogo ? [inlineLogo] : [],
+    html: shell({
+      title,
+      preheader: `Trip ${bookingId}: ${fromLocation} to ${toLocation}.`,
+      bodyHtml,
+      showLogo: Boolean(inlineLogo),
+    }),
+  };
+}
+
+module.exports = {
+  EMAIL_BRAND_NAME,
+  LOGO_CID,
+  logoAttachment,
+  otpEmail,
+  otpText,
+  noticeEmail,
+  bookingConfirmedAdminEmail,
+  driverAllocatedEmail,
+  buildLocationUrl,
+  buildDirectionsUrl,
+  shell,
+  escapeHtml,
+  BRAND,
+  GRADIENT,
+  PILL_GRADIENT,
+};

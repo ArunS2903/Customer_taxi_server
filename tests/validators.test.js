@@ -82,3 +82,30 @@ test('registerSchema allows passwordless mobile registration and requires passwo
   assert.equal(emailOnlyWithoutPassword.success, false);
   assert.equal(messageFor(emailOnlyWithoutPassword, 'password'), 'Password is required.');
 });
+
+test('createBookingSchema accepts customer_web/customer_app sources and rejects unknown values', () => {
+  const startAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  const endAt = new Date(Date.now() + 26 * 60 * 60 * 1000).toISOString();
+  const base = {
+    vehicleId: '507f1f77bcf86cd799439011',
+    startAt,
+    endAt,
+    pickup: { address: 'Gandhipuram', latitude: 11.0168, longitude: 76.9558 },
+    destination: { address: 'Ooty', latitude: 11.4102, longitude: 76.695 },
+    paymentMethod: 'Cash',
+  };
+
+  assert.equal(validators.createBookingSchema.safeParse(base).success, true);
+  assert.equal(
+    validators.createBookingSchema.safeParse({ ...base, source: 'customer_web' }).data.source,
+    'customer_web'
+  );
+  assert.equal(
+    validators.createBookingSchema.safeParse({ ...base, source: 'customer_app' }).data.source,
+    'customer_app'
+  );
+  assert.equal(
+    validators.createBookingSchema.safeParse({ ...base, source: 'call_order' }).success,
+    false
+  );
+});

@@ -152,7 +152,101 @@ async function command(socket, line, expectedCodes) {
   return reply;
 }
 
-async function sendViaSmtp({ to, subject, text, html }) {
+function base64Buffer(buffer) {
+  return buffer.toString('base64').replace(/(.{76})/g, '$1\r\n');
+}
+
+/** Builds MIME headers + body with optional HTML and inline CID attachments. */
+function buildMimeMessage({ from, to, replyTo, subject, text, html, attachments = [] }) {
+  const plainSevenBit = !html && isSevenBitSafe(text);
+  const inlineAttachments = html ? attachments.filter((att) => att && att.content && att.contentId) : [];
+  const altBoundary = `pp_alt_${crypto.randomBytes(12).toString('hex')}`;
+  const relBoundary = `pp_rel_${crypto.randomBytes(12).toString('hex')}`;
+  const messageId = `<${crypto.randomUUID()}@${from.address.split('@')[1] || 'localhost'}>`;
+
+  const commonHeaders = [
+    `From: ${from.header}`,
+    `To: ${to}`,
+    `Reply-To: ${replyTo || from.address}`,
+    `Subject: ${subject}`,
+    `Message-ID: ${messageId}`,
+    `Date: ${new Date().toUTCString()}`,
+    /**
+     * RFC 3834. Says plainly that this is machine-generated transactional
+     * mail rather than a bulk campaign, which is the distinction a filter is
+     * trying to make when it decides between the inbox and Spam.
+     */
+    'Auto-Submitted: auto-generated',
+    'MIME-Version: 1.0',
+  ];
+
+  if (!html) {
+    return {
+      headers: [
+        ...commonHeaders,
+        'Content-Type: text/plain; charset=utf-8',
+        `Content-Transfer-Encoding: ${plainSevenBit ? '7bit' : 'base64'}`,
+      ].join('\r\n'),
+      body: plainSevenBit ? dotStuff(text.replace(/\r?\n/g, '\r\n')) : base64Body(text),
+    };
+  }
+
+  const altPart = [
+    `--${altBoundary}`,
+    'Content-Type: text/plain; charset=utf-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    base64Body(text),
+    `--${altBoundary}`,
+    'Content-Type: text/html; charset=utf-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    base64Body(html),
+    `--${altBoundary}--`,
+  ].join('\r\n');
+
+  if (!inlineAttachments.length) {
+    return {
+      headers: [
+        ...commonHeaders,
+        `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+      ].join('\r\n'),
+      body: altPart,
+    };
+  }
+
+  const attachmentParts = inlineAttachments.map((att) => {
+    const filename = att.filename || 'inline.png';
+    const contentType = att.contentType || 'application/octet-stream';
+    const data = Buffer.isBuffer(att.content) ? att.content : Buffer.from(att.content);
+    return [
+      `--${relBoundary}`,
+      `Content-Type: ${contentType}; name="${filename}"`,
+      'Content-Transfer-Encoding: base64',
+      `Content-ID: <${att.contentId}>`,
+      `Content-Disposition: inline; filename="${filename}"`,
+      '',
+      base64Buffer(data),
+    ].join('\r\n');
+  });
+
+  return {
+    headers: [
+      ...commonHeaders,
+      `Content-Type: multipart/related; type="multipart/alternative"; boundary="${relBoundary}"`,
+    ].join('\r\n'),
+    body: [
+      `--${relBoundary}`,
+      `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+      '',
+      altPart,
+      ...attachmentParts,
+      `--${relBoundary}--`,
+    ].join('\r\n'),
+  };
+}
+
+async function sendViaSmtp({ to, subject, text, html, attachments = [] }) {
   const { smtpHost, smtpPort, smtpUser, smtpPassword } = env.email;
   if (!smtpHost || !smtpUser || !smtpPassword) {
     throw new Error('EMAIL_PROVIDER=smtp but SMTP_HOST / SMTP_USER / SMTP_PASSWORD are not all set.');
@@ -200,47 +294,15 @@ async function sendViaSmtp({ to, subject, text, html }) {
     await command(socket, `RCPT TO:<${to}>`, [250, 251]);
     await command(socket, 'DATA', [354]);
 
-    const plainSevenBit = !html && isSevenBitSafe(text);
-    const boundary = `pp_${crypto.randomBytes(12).toString('hex')}`;
-    const messageId = `<${crypto.randomUUID()}@${from.address.split('@')[1] || 'localhost'}>`;
-
-    const headers = [
-      `From: ${from.header}`,
-      `To: ${to}`,
-      `Reply-To: ${env.email.replyTo || from.address}`,
-      `Subject: ${subject}`,
-      `Message-ID: ${messageId}`,
-      `Date: ${new Date().toUTCString()}`,
-      /**
-       * RFC 3834. Says plainly that this is machine-generated transactional
-       * mail rather than a bulk campaign, which is the distinction a filter is
-       * trying to make when it decides between the inbox and Spam.
-       */
-      'Auto-Submitted: auto-generated',
-      'MIME-Version: 1.0',
-      html
-        ? `Content-Type: multipart/alternative; boundary="${boundary}"`
-        : 'Content-Type: text/plain; charset=utf-8',
-      ...(html ? [] : [`Content-Transfer-Encoding: ${plainSevenBit ? '7bit' : 'base64'}`]),
-    ].join('\r\n');
-
-    const body = html
-      ? [
-          `--${boundary}`,
-          'Content-Type: text/plain; charset=utf-8',
-          'Content-Transfer-Encoding: base64',
-          '',
-          base64Body(text),
-          `--${boundary}`,
-          'Content-Type: text/html; charset=utf-8',
-          'Content-Transfer-Encoding: base64',
-          '',
-          base64Body(html),
-          `--${boundary}--`,
-        ].join('\r\n')
-      : plainSevenBit
-        ? dotStuff(text.replace(/\r?\n/g, '\r\n'))
-        : base64Body(text);
+    const { headers, body } = buildMimeMessage({
+      from,
+      to,
+      replyTo: env.email.replyTo,
+      subject,
+      text,
+      html,
+      attachments,
+    });
 
     await command(socket, `${headers}\r\n\r\n${body}\r\n.`, [250]);
 
@@ -256,14 +318,14 @@ async function sendViaSmtp({ to, subject, text, html }) {
  * Sends one message. `html` is optional; when present the message goes out as
  * multipart/alternative and `text` is the fallback an inbox without HTML sees.
  */
-async function sendEmail({ to, subject, text, html }) {
+async function sendEmail({ to, subject, text, html, attachments = [] }) {
   // Dropped here rather than at each call site, so every message this server
   // sends obeys one setting. See env.email.sendHtml for why it exists.
   const body = env.email.sendHtml ? html : undefined;
 
   switch (env.email.provider) {
     case 'smtp':
-      return sendViaSmtp({ to, subject, text, html: body });
+      return sendViaSmtp({ to, subject, text, html: body, attachments: body ? attachments : [] });
     case 'mock':
       return sendViaMock({ to, subject, text });
     default:
@@ -273,4 +335,4 @@ async function sendEmail({ to, subject, text, html }) {
 
 const isMocked = () => env.email.provider === 'mock';
 
-module.exports = { sendEmail, isMocked, resolveFrom, parseAddress };
+module.exports = { sendEmail, isMocked, resolveFrom, parseAddress, buildMimeMessage };

@@ -426,14 +426,18 @@ const allocateDriver = asyncHandler(async (req, res) => {
     // Logged inside the socket service.
   }
 
-  await driverAllocationService.notifyCustomerOfAllocation(updated);
+  await Promise.all([
+    driverAllocationService.notifyCustomerOfAllocation(updated),
+    driverAllocationService.notifyDriverOfAllocation(updated, driver),
+  ]);
 
-  // Re-read so the response carries the SMS outcome written just above.
+  // Re-read so the response carries the SMS and driver email outcomes written just above.
   const fresh = (await Booking.findById(updated._id)) || updated;
 
   void adminNotificationService.recordBooking('driverAllocated', fresh);
 
   const smsSent = Boolean(fresh.driver?.smsSentAt);
+  const driverEmailSent = Boolean(fresh.driver?.emailSentAt);
 
   return ok(
     res,
@@ -445,11 +449,19 @@ const allocateDriver = asyncHandler(async (req, res) => {
         to: fresh.driver?.smsTo || null,
         error: fresh.driver?.smsError || null,
       },
+      driverEmail: {
+        sent: driverEmailSent,
+        to: fresh.driver?.emailTo || null,
+        error: fresh.driver?.emailError || null,
+      },
     },
     `${driver.fullName} allocated to ${fresh.bookingCode}. ` +
       (smsSent
-        ? 'The customer has been texted the driver details.'
-        : 'The customer could not be texted - they can still see the driver in the app.'),
+        ? 'The customer has been texted the driver details. '
+        : 'The customer could not be texted - they can still see the driver in the app. ') +
+      (driverEmailSent
+        ? `Directions email sent to ${fresh.driver.emailTo}.`
+        : fresh.driver?.emailError || 'Driver email was not sent.'),
   );
 });
 

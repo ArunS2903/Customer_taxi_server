@@ -1,7 +1,11 @@
 'use strict';
 
+const Admin = require('../models/Admin');
 const AdminNotification = require('../models/AdminNotification');
+const { ADMIN_STATUS } = require('../constants/admin');
 const logger = require('../config/logger');
+const emailProvider = require('./email.provider');
+const emailTemplate = require('./emailTemplate.service');
 const socket = require('./socket');
 
 /**
@@ -254,8 +258,65 @@ async function markAllRead(adminId) {
   return result.modifiedCount || 0;
 }
 
+/**
+ * Emails all active, email-verified PP Track admin users when a customer
+ * confirms a booking through the Customer Web. Best-effort and never throws.
+ */
+async function notifyAdminsBookingConfirmedByEmail(booking) {
+  try {
+    const admins = await Admin.find({
+      status: ADMIN_STATUS.ACTIVE,
+      isEmailVerified: true,
+    })
+      .select('email')
+      .lean();
+
+    const recipients = Array.from(
+      new Set(
+        admins
+          .map((admin) => String(admin.email || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    );
+
+    if (!recipients.length) {
+      logger.warn(
+        `No active verified admin email recipients found for booking ${booking?.bookingCode || 'unknown'}.`
+      );
+      return [];
+    }
+
+    const { subject, text, html, attachments } = emailTemplate.bookingConfirmedAdminEmail(booking);
+
+    const outcomes = await Promise.allSettled(
+      recipients.map((to) => emailProvider.sendEmail({ to, subject, text, html, attachments }))
+    );
+
+    outcomes.forEach((outcome, index) => {
+      if (outcome.status === 'rejected') {
+        logger.warn(
+          `Admin booking confirmation email failed for ${recipients[index]} ` +
+            `(${booking?.bookingCode || 'unknown'}): ${outcome.reason?.message || outcome.reason}`
+        );
+      }
+    });
+
+    return outcomes.map((outcome, index) => ({
+      email: recipients[index],
+      sent: outcome.status === 'fulfilled',
+      error: outcome.status === 'rejected' ? outcome.reason?.message || String(outcome.reason) : null,
+    }));
+  } catch (err) {
+    logger.warn(
+      `Admin booking confirmation email failed for ${booking?.bookingCode || 'unknown'}: ${err.message}`
+    );
+    return [];
+  }
+}
+
 module.exports = {
   recordBooking,
+  notifyAdminsBookingConfirmedByEmail,
   list,
   unreadCount,
   markRead,

@@ -349,6 +349,9 @@ const createBookingSchema = refineHirePeriod(
 
     specialInstructions: z.string().trim().max(500).optional(),
 
+    /** Where the booking originated. Defaults to `customer_app` server-side. */
+    source: z.enum(['customer_app', 'customer_web']).optional(),
+
     /**
      * Deduplicates repeat submissions. The client generates a UUID per booking
      * attempt and reuses it across retries - see BookingRepository in the app.

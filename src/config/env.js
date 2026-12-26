@@ -69,7 +69,7 @@ const env = {
   brand: {
     appName: process.env.APP_NAME || 'PP Track',
     // The From display name on every outbound email.
-    emailSenderName: process.env.EMAIL_SENDER_NAME || 'PP Travels Service',
+    emailSenderName: process.env.EMAIL_SENDER_NAME || 'PP Track',
     supportUrl: process.env.BRAND_SUPPORT_URL || '',
   },
 

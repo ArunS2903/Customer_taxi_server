@@ -98,8 +98,10 @@ async function createHireBooking({ customer, payload, requestIp }) {
     destination,
     paymentMethod,
     specialInstructions,
+    source,
     idempotencyKey,
   } = payload;
+  const bookingSource = source || 'customer_app';
 
   // Fast path: a key we have already seen. Saves repricing and a Routes call.
   if (idempotencyKey) {
@@ -226,7 +228,7 @@ async function createHireBooking({ customer, payload, requestIp }) {
 
     businessContactSnapshot: contact ? contact.toSnapshot() : null,
     idempotencyKey: idempotencyKey || undefined,
-    source: 'customer_app',
+    source: bookingSource,
   };
 
   let booking;
@@ -286,6 +288,10 @@ async function createHireBooking({ customer, payload, requestIp }) {
   notificationService.notifyBooking('bookingCreated', booking).catch(() => {});
   // Admin: the panel's notification feed, carrying the booking details.
   void adminNotificationService.recordBooking('bookingCreated', booking);
+  // Admin email: notify active verified admins for Customer Web confirmations.
+  if (bookingSource === 'customer_web') {
+    void adminNotificationService.notifyAdminsBookingConfirmedByEmail(booking);
+  }
 
   return { booking, deduplicated: false };
 }
