@@ -27,6 +27,7 @@ require('./models/Vehicle');
 require('./models/Driver');
 require('./models/VehicleHold');
 require('./models/AdminNotification');
+require('./models/WhatsAppWebhookEvent');
 
 let server;
 

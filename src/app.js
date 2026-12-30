@@ -15,6 +15,12 @@ const routes = require('./routes');
 const { notFoundHandler, errorHandler } = require('./middleware/error');
 const { globalLimiter } = require('./middleware/rateLimit');
 
+function isWhatsAppWebhookPath(pathOrUrl) {
+  const prefix = String(env.apiPrefix || '/api/v1').replace(/\/+$/, '');
+  const cleanPath = String(pathOrUrl || '').split('?')[0].replace(/\/+$/, '');
+  return cleanPath === `${prefix}/webhooks/whatsapp`;
+}
+
 function createApp() {
   const app = express();
 
@@ -51,6 +57,20 @@ function createApp() {
 
   app.use(compression());
 
+  // Preserve exact raw bytes for Meta WhatsApp X-Hub-Signature-256 verification
+  // before the global JSON parser runs. All other routes continue through the
+  // existing express.json middleware unchanged.
+  app.post(
+    `${String(env.apiPrefix || '/api/v1').replace(/\/+$/, '')}/webhooks/whatsapp`,
+    express.raw({ type: 'application/json', limit: '1mb' }),
+    (req, res, next) => {
+      if (Buffer.isBuffer(req.body)) {
+        req.rawBody = req.body;
+      }
+      next();
+    }
+  );
+
   // 100kb is generous for every endpoint here; the largest body is a booking.
   app.use(express.json({ limit: '100kb' }));
   app.use(express.urlencoded({ extended: true, limit: '100kb' }));
@@ -58,8 +78,14 @@ function createApp() {
   app.use(
     morgan(env.isProduction ? 'combined' : 'dev', {
       stream: { write: (message) => logger.info(message.trim()) },
-      // Health checks every few seconds would drown the log.
-      skip: (req) => req.path.endsWith('/public/health'),
+      // Health checks every few seconds would drown the log, and WhatsApp
+      // webhook GET verification carries hub.verify_token in the query string.
+      // Check req.originalUrl because Express rewrites req.path inside sub-routers
+      // before morgan runs on response finish.
+      skip: (req) => {
+        const url = req.originalUrl || req.path;
+        return url.split('?')[0].endsWith('/public/health') || isWhatsAppWebhookPath(url);
+      },
     })
   );
 
@@ -112,7 +138,12 @@ function createApp() {
     );
   }
 
-  app.use(globalLimiter);
+  // WhatsApp webhooks use their own dedicated webhookLimiter so Meta delivery
+  // status bursts do not get throttled by the global per-IP budget.
+  app.use((req, res, next) => {
+    if (isWhatsAppWebhookPath(req.originalUrl || req.path)) return next();
+    return globalLimiter(req, res, next);
+  });
 
   app.get('/', (req, res) =>
     res.json({

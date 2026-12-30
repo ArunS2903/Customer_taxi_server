@@ -131,11 +131,22 @@ const bookingLimiter = rateLimit({
   limit: env.isProduction ? 10 : 100,
 });
 
+/**
+ * Meta WhatsApp webhook ceiling. Higher than globalLimiter because delivery
+ * status updates arrive in bursts from Meta's shared egress IPs.
+ */
+const webhookLimiter = rateLimit({
+  ...common,
+  windowMs: 60 * 1000,
+  limit: env.isProduction ? 600 : 5000,
+});
+
 module.exports = {
   globalLimiter,
   authLimiter,
   otpLimiter,
   bookingLimiter,
+  webhookLimiter,
   adminLoginLimiter,
   adminOtpLimiter,
   adminApiLimiter,

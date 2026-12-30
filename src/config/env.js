@@ -95,10 +95,17 @@ const env = {
   whatsapp: {
     provider: (
       process.env.WHATSAPP_PROVIDER ||
-      (process.env.WHATSAPP_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID ? 'cloud' : 'mock')
+      ((process.env.WHATSAPP_ACCESS_TOKEN || process.env.WHATSAPP_TOKEN) &&
+      process.env.WHATSAPP_PHONE_NUMBER_ID
+        ? 'cloud'
+        : 'mock')
     ).toLowerCase(),
-    accessToken: process.env.WHATSAPP_TOKEN || '',
+    accessToken: process.env.WHATSAPP_ACCESS_TOKEN || process.env.WHATSAPP_TOKEN || '',
     phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
+    businessAccountId:
+      process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || process.env.WHATSAPP_WABA_ID || '',
+    verifyToken: process.env.WHATSAPP_VERIFY_TOKEN || '',
+    appSecret: process.env.WHATSAPP_APP_SECRET || '',
     apiVersion: process.env.WHATSAPP_API_VERSION || 'v25.0',
     otpTemplate: process.env.WHATSAPP_OTP_TEMPLATE || 'jaspers_market_order_confirmation_v1',
     otpLanguage: process.env.WHATSAPP_OTP_LANGUAGE || 'en_US',
@@ -478,7 +485,12 @@ function configWarnings() {
     !(env.whatsapp.accessToken && env.whatsapp.phoneNumberId)
   ) {
     warnings.push(
-      'OTP_PHONE_DELIVERY includes whatsapp, which requires WHATSAPP_TOKEN and WHATSAPP_PHONE_NUMBER_ID - WhatsApp OTP delivery will fail.'
+      'OTP_PHONE_DELIVERY includes whatsapp, which requires WHATSAPP_ACCESS_TOKEN (or WHATSAPP_TOKEN) and WHATSAPP_PHONE_NUMBER_ID - WhatsApp OTP delivery will fail.'
+    );
+  }
+  if (!env.whatsapp.verifyToken || !env.whatsapp.appSecret) {
+    warnings.push(
+      'WHATSAPP_VERIFY_TOKEN / WHATSAPP_APP_SECRET are not both set - WhatsApp webhook verification or POST signature validation will reject requests.'
     );
   }
   if (chain.includes('email') && env.email.provider === 'mock') {

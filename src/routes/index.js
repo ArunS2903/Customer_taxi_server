@@ -10,6 +10,7 @@ const vehicleSchemas = require('../validators/vehicle');
 
 const authRoutes = require('./auth.routes');
 const adminRoutes = require('./admin');
+const webhookRoutes = require('./webhook.routes');
 const customerController = require('../controllers/customer.controller');
 const vehicleController = require('../controllers/vehicle.controller');
 const fareController = require('../controllers/fare.controller');
@@ -25,6 +26,11 @@ router.get('/public/health', publicController.health);
 router.get('/public/app-config', publicController.getAppConfig);
 router.get('/public/business-contact', publicController.getBusinessContact);
 router.get('/public/vehicle-images/:imageId', publicController.getVehicleImage);
+
+// --- Public webhooks --------------------------------------------------------
+
+// Registered without JWT auth; verified via Meta verify token / HMAC signature.
+router.use('/webhooks', webhookRoutes);
 
 // --- Authentication ---------------------------------------------------------
 
